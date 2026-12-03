@@ -1,0 +1,67 @@
+name: Android APK Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+        cache: gradle
+
+    - name: Setup Secrets (Keystore & local.properties)
+      id: setup_secrets
+      run: |
+        echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" > local.properties
+        echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}" >> local.properties
+        echo "LISTEN_TOGETHER_SERVER=${{ secrets.LISTEN_TOGETHER_SERVER }}" >> local.properties
+
+        if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > pikamusic-release.jks
+          {
+            echo "storeFile=pikamusic-release.jks"
+            echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}"
+            echo "keyAlias=${{ secrets.KEY_ALIAS }}"
+            echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
+          } > keystore.properties
+          echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Grant execute permission for gradlew
+      run: chmod +x gradlew
+
+    - name: Build Signed Prod Release APK
+      if: steps.setup_secrets.outputs.has_keystore == 'true'
+      run: ./gradlew assembleProdRelease
+
+    - name: Build Prod Debug APK (No Keystore Secret)
+      if: steps.setup_secrets.outputs.has_keystore != 'true'
+      run: ./gradlew :app:assembleProdDebug
+
+    - name: Upload Signed Release APK Artifact
+      if: steps.setup_secrets.outputs.has_keystore == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: pikamusic-prod-release-signed
+        path: app/build/outputs/apk/prod/release/*.apk
+
+    - name: Upload Debug APK Artifact
+      if: steps.setup_secrets.outputs.has_keystore != 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: pikamusic-prod-debug-apk
+        path: app/build/outputs/apk/prod/debug/*.apk
+        if-no-files-found: error
