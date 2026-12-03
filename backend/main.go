@@ -18,13 +18,13 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/KabirSinghBhatia/PikaMusic/backend/clock"
-	"github.com/KabirSinghBhatia/PikaMusic/backend/codes"
-	"github.com/KabirSinghBhatia/PikaMusic/backend/config"
-	"github.com/KabirSinghBhatia/PikaMusic/backend/hub"
-	"github.com/KabirSinghBhatia/PikaMusic/backend/party"
-	"github.com/KabirSinghBhatia/PikaMusic/backend/presence"
-	"github.com/KabirSinghBhatia/PikaMusic/backend/protocol"
+	"github.com/revhuyrr/pikamusic/backend/clock"
+	"github.com/revhuyrr/pikamusic/backend/codes"
+	"github.com/revhuyrr/pikamusic/backend/config"
+	"github.com/revhuyrr/pikamusic/backend/hub"
+	"github.com/revhuyrr/pikamusic/backend/party"
+	"github.com/revhuyrr/pikamusic/backend/presence"
+	"github.com/revhuyrr/pikamusic/backend/protocol"
 )
 
 var (
