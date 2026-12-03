@@ -1,10 +1,13 @@
 package com.music.pikamusic.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -162,10 +165,26 @@ fun PillSegmentedControl(
                     )
                 }
                 options.forEachIndexed { index, label ->
+                    val isSelected = index == selected
+                    val itemScale by animateFloatAsState(
+                        targetValue = if (isSelected && !reduceAnimation) 1.03f else 1f,
+                        animationSpec = if (reduceAnimation) snap() else spring(0.7f, Spring.StiffnessMedium),
+                        label = "segmentScale",
+                    )
+                    val targetColor = if (index in disabled) labelColor.copy(alpha = DISABLED_LABEL_ALPHA) else labelColor
+                    val animatedColor by animateColorAsState(
+                        targetValue = targetColor,
+                        animationSpec = if (reduceAnimation) snap() else tween(160),
+                        label = "segmentColor",
+                    )
                     Box(
                         modifier = Modifier
                             .atX(starts[index])
                             .width(with(density) { widths[index].toDp() })
+                            .graphicsLayer {
+                                scaleX = itemScale
+                                scaleY = itemScale
+                            }
                             .clickable(
                                 enabled = enabled && index !in disabled,
                                 interactionSource = null,
@@ -182,7 +201,7 @@ fun PillSegmentedControl(
                         Text(
                             text = label,
                             style = style,
-                            color = if (index in disabled) labelColor.copy(alpha = DISABLED_LABEL_ALPHA) else labelColor,
+                            color = animatedColor,
                             maxLines = 1,
                             softWrap = false,
                         )

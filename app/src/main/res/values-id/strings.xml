@@ -1590,4 +1590,14 @@
     <string name="replay_year_summary_minutes">Menit didengarkan</string>
     <string name="replay_year_mute">Bisukan cerita</string>
     <string name="replay_year_unmute">Bunyikan cerita</string>
+    <string name="accent_color">Accent color</string>
+    <string name="accent_color_subtitle">Customize primary highlight color across PikaMusic</string>
+    <string name="amoled_pure_black">AMOLED pure black</string>
+    <string name="amoled_pure_black_subtitle">Use true #000000 black surfaces in dark theme</string>
+    <string name="seek_step_seconds">Seek step interval</string>
+    <string name="seek_step_seconds_subtitle">Duration for forward and rewind skip controls</string>
+    <string name="keep_screen_on_player">Keep screen on</string>
+    <string name="keep_screen_on_player_subtitle">Prevent screen timeout while PikaMusic is open</string>
+    <string name="startup_tab">Startup tab</string>
+    <string name="startup_tab_subtitle">Choose which tab opens when launching PikaMusic</string>
 </resources>

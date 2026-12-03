@@ -34,6 +34,7 @@ import com.music.pikamusic.ui.components.backdrop.effects.colorControls
 import com.music.pikamusic.ui.components.backdrop.effects.lens
 import com.music.pikamusic.ui.components.backdrop.highlight.Highlight
 import com.music.pikamusic.ui.components.backdrop.highlight.HighlightElement
+import com.music.pikamusic.ui.components.backdrop.highlight.HighlightStyle
 import com.music.pikamusic.ui.components.backdrop.internal.ShapeProvider
 import com.music.pikamusic.ui.components.backdrop.shadow.Shadow
 import androidx.compose.ui.unit.dp
@@ -59,13 +60,13 @@ internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
  */
 fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
 
-/** Apple-matched defaults (Echo's GlassEffectConfig()), fixed rather than user sliders. */
-private const val VIBRANCY = 1f
-private const val BLUR_RADIUS_DP = 8f
-private const val LENS_HEIGHT = 0.5f
-private const val LENS_AMOUNT = 0.5f
+/** Liquid Glass Studio tuned optical defaults for App UI (Android 12+). */
+private const val VIBRANCY = 1.15f
+private const val BLUR_RADIUS_DP = 10f
+private const val LENS_HEIGHT = 0.56f
+private const val LENS_AMOUNT = 0.56f
 private const val LENS_MAX_DP = 48f
-private const val SURFACE_OPACITY = 0.4f
+private const val SURFACE_OPACITY = 0.34f
 
 /**
  * Resolution fraction the glass surface records and processes its backdrop at.
@@ -145,23 +146,29 @@ fun Modifier.lightweightLiquidGlass(
     fallbackColor: Color,
 ): Modifier {
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
+    val glareAngle = rememberLiquidGlassGlareAngle(active = useGlass)
     val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
     } else {
-        Color(0xFF121212)
+        Color(0xFF141418)
     }
     val shapeProvider = ShapeProvider { shape }
 
     return clip(shape)
         .background(
-            color = if (useGlass) glassTint.copy(alpha = SURFACE_OPACITY) else fallbackColor,
+            color = if (useGlass) glassTint.copy(alpha = 0.48f) else fallbackColor,
             shape = shape,
         )
         .then(
             if (useGlass) {
                 HighlightElement(
                     shapeProvider = shapeProvider,
-                    highlight = { Highlight.Default },
+                    highlight = {
+                        Highlight(
+                            width = 0.75.dp,
+                            style = HighlightStyle.Default(angle = glareAngle, falloff = 1.1f),
+                        )
+                    },
                 )
             } else {
                 Modifier
@@ -232,10 +239,11 @@ fun Modifier.liquidGlass(
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val glareAngle = rememberLiquidGlassGlareAngle(active = true)
     val themeTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
     } else {
-        Color(0xFF121212)
+        Color(0xFF121216)
     }
     val surfaceTintColor = surfaceTint ?: themeTint.copy(alpha = SURFACE_OPACITY)
 
@@ -254,7 +262,12 @@ fun Modifier.liquidGlass(
                 )
             }
         },
-        highlight = { Highlight.Default },
+        highlight = {
+            Highlight(
+                width = 0.65.dp,
+                style = HighlightStyle.Default(angle = glareAngle, falloff = 1.0f),
+            )
+        },
         shadow = { Shadow.Default },
         onDrawSurface = {
             drawRect(color = surfaceTintColor, size = size)

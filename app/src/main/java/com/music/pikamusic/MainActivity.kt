@@ -24,7 +24,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
@@ -164,6 +166,7 @@ import com.music.pikamusic.data.settings.AppSettings
 import com.music.pikamusic.data.settings.BitPerfectMode
 import com.music.pikamusic.ui.AddonBlockedAlert
 import com.music.pikamusic.data.settings.LibrarySort
+import com.music.pikamusic.data.settings.StartupTab
 import com.music.pikamusic.data.settings.ThemeMode
 import com.music.pikamusic.ui.components.AccountProfileSelector
 import com.music.pikamusic.ui.components.DacVolumeHud
@@ -594,7 +597,15 @@ private fun BitChordApp(
     // rather than inside the bar because the page's scroll is what drives it,
     // and the page is a sibling of the bar rather than a child.
     val navBarScroll = rememberFloatingTabBarScrollConnection()
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable {
+        mutableIntStateOf(
+            when (AppSettings.startupTab.value) {
+                StartupTab.HOME -> TAB_HOME
+                StartupTab.LIBRARY -> TAB_LIBRARY
+                StartupTab.SEARCH -> TAB_SEARCH
+            },
+        )
+    }
     // Explore loads the first time it's shown, not at launch beside Home.
     LaunchedEffect(selectedTab) {
         if (selectedTab == TAB_EXPLORE) viewModel.onExploreShown()
@@ -3055,10 +3066,14 @@ private fun BitChordApp(
                             (this as? AppDestination.Route)?.entry?.route is AppRoute.LibraryShowAll
                         val libraryShowAllSwap = (initial.isShowAll() && target == libraryTab) ||
                             (target.isShowAll() && initial == libraryTab)
-                        if (tabSwap || libraryShowAllSwap) {
+                        if (reducePlayerMotion) {
                             EnterTransition.None togetherWith ExitTransition.None
+                        } else if (tabSwap || libraryShowAllSwap) {
+                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(200))) togetherWith
+                                fadeOut(tween(120))
                         } else {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                            (fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 28 }) togetherWith
+                                fadeOut(tween(160))
                         }
                     },
                     modifier = Modifier

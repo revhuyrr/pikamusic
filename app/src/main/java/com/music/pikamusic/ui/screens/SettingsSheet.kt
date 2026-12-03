@@ -150,6 +150,8 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import com.music.pikamusic.ui.components.PillSegmentedControl
 import com.music.pikamusic.ui.components.isGlassSupported
+import com.music.pikamusic.ui.components.lightweightLiquidGlass
+import com.music.pikamusic.ui.components.pikaPressScale
 import com.music.pikamusic.ui.components.languageDisplayNameRes
 import com.music.pikamusic.ui.components.MessageState
 import com.music.pikamusic.ui.components.SearchField
@@ -2767,8 +2769,7 @@ internal fun SettingsGroup(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = GROUP_INSET)
-            .clip(GroupShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .lightweightLiquidGlass(GroupShape, MaterialTheme.colorScheme.surfaceVariant),
     ) {
         content()
     }
@@ -2849,6 +2850,7 @@ internal fun SettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .pikaPressScale(enabled = onClick != null && enabled)
             .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .alpha(if (enabled) 1f else 0.45f)
             .heightIn(min = 52.dp)
