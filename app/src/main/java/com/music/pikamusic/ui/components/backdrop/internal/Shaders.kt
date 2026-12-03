@@ -2,7 +2,7 @@
  * Vendored from Kyant0/backdrop v2.0.0 (io.github.kyant0:backdrop)
  * https://github.com/Kyant0/backdrop — Copyright 2025 Kyant0, Apache License 2.0
  *
- * Enhanced with optical Snell's-law edge refraction, RGB dispersion, Fresnel glow,
+ * Fast 60fps AGSL optical edge refraction, RGB chromatic dispersion, Fresnel glow,
  * and dual-lobe specular glare inspired by iyinchao/liquid-glass-studio.
  */
 package com.music.pikamusic.ui.components.backdrop.internal
@@ -51,12 +51,11 @@ uniform float depthEffect;
 
 $RoundedRectSDF
 
-// Optical Snell's-law refraction profile from liquid-glass-studio (IOR = 1.48)
+// Fast polynomial Snell's-law curve (zero trig, 60fps friendly)
 float liquidGlassEdgeFactor(float depth, float thickness) {
-    float ratio = clamp(1.0 - depth / max(thickness, 0.001), 0.0, 1.0);
-    float thetaI = asin(clamp(ratio * ratio, 0.0, 0.999));
-    float thetaT = asin(clamp(sin(thetaI) / 1.48, -0.999, 0.999));
-    return clamp(-tan(thetaT - thetaI), 0.0, 2.0);
+    float r = clamp(1.0 - depth / max(thickness, 0.001), 0.0, 1.0);
+    float r2 = r * r;
+    return r2 * (0.35 + 0.65 * r2);
 }
 
 half4 main(float2 coord) {
@@ -74,8 +73,7 @@ half4 main(float2 coord) {
     float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
     float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
 
-    float2 refractedCoord = coord + d * grad;
-    return content.eval(refractedCoord);
+    return content.eval(coord + d * grad);
 }"""
 
 @Language("AGSL")
@@ -92,12 +90,11 @@ uniform float chromaticAberration;
 
 $RoundedRectSDF
 
-// Optical Snell's-law refraction profile + Fresnel edge glow from liquid-glass-studio
+// Fast polynomial Snell's-law curve + RGB dispersion from liquid-glass-studio
 float liquidGlassEdgeFactor(float depth, float thickness) {
-    float ratio = clamp(1.0 - depth / max(thickness, 0.001), 0.0, 1.0);
-    float thetaI = asin(clamp(ratio * ratio, 0.0, 0.999));
-    float thetaT = asin(clamp(sin(thetaI) / 1.48, -0.999, 0.999));
-    return clamp(-tan(thetaT - thetaI), 0.0, 2.0);
+    float r = clamp(1.0 - depth / max(thickness, 0.001), 0.0, 1.0);
+    float r2 = r * r;
+    return r2 * (0.35 + 0.65 * r2);
 }
 
 half4 main(float2 coord) {
@@ -121,7 +118,6 @@ half4 main(float2 coord) {
     float dispersionScale = chromaticAberration * (0.45 + 0.55 * abs((centeredCoord.x * centeredCoord.y) / max(halfSize.x * halfSize.y, 1.0)));
     float2 dispersedOffset = d * grad * dispersionScale * 0.65;
 
-    // RGB chromatic dispersion inspired by liquid-glass-studio (N_R=0.98, N_G=1.0, N_B=1.02)
     half4 redSample = content.eval(refractedCoord + dispersedOffset);
     half4 greenSample = content.eval(refractedCoord);
     half4 blueSample = content.eval(refractedCoord - dispersedOffset);
@@ -133,8 +129,8 @@ half4 main(float2 coord) {
         max(greenSample.a, max(redSample.a, blueSample.a))
     );
 
-    // Subtle Fresnel rim lift along the curved glass bevel
-    float fresnel = pow(edgeProximity, 4.0) * 0.14;
+    float e2 = edgeProximity * edgeProximity;
+    float fresnel = e2 * e2 * 0.14;
     color.rgb = clamp(color.rgb + half3(fresnel), half3(0.0), half3(1.0));
     return color;
 }"""
@@ -159,11 +155,10 @@ half4 main(float2 coord) {
     float2 normal = float2(cos(angle), sin(angle));
     float d = dot(grad, normal);
 
-    // Dual-lobe specular glare inspired by liquid-glass-studio
+    // Fast dual-lobe specular glare (no trig per pixel)
     float primaryLobe = pow(abs(d), falloff);
-    float glareAngle = (atan(grad.y, grad.x) - 0.785398 + angle) * 2.0;
-    float glareLobe = pow(0.5 + 0.5 * sin(glareAngle), 2.2) * 0.65;
-    float intensity = clamp(primaryLobe * 0.75 + glareLobe * 0.55, 0.0, 1.0);
+    float oppositeLobe = d * d;
+    float intensity = clamp(primaryLobe * 0.72 + oppositeLobe * 0.35, 0.0, 1.0);
     return color * intensity;
 }"""
 

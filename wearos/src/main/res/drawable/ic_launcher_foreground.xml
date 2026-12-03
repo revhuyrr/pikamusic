@@ -1,4 +1,5 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="1024"
@@ -6,11 +7,40 @@
     <group
         android:pivotX="512"
         android:pivotY="512"
-        android:scaleX="0.62"
-        android:scaleY="0.62">
-        <!-- PikaMusic electric lightning-bolt musical note -->
+        android:scaleX="0.64"
+        android:scaleY="0.64">
+        <!-- RGB Chromatic Dispersion Left/Top (Cyan-Blue) -->
+        <group android:translateX="-18" android:translateY="-14">
+            <path
+                android:fillColor="#9900F0FF"
+                android:pathData="M560,160 L740,160 L640,390 L770,390 L480,760 L535,510 L420,510 L495,295 C495,295 495,670 495,695 C495,786 418,860 324,860 C230,860 154,786 154,695 C154,604 230,530 324,530 C358,530 390,540 416,558 L416,160 Z"/>
+        </group>
+        <!-- RGB Chromatic Dispersion Right/Bottom (Magenta-Red) -->
+        <group android:translateX="18" android:translateY="14">
+            <path
+                android:fillColor="#99FF00AA"
+                android:pathData="M560,160 L740,160 L640,390 L770,390 L480,760 L535,510 L420,510 L495,295 C495,295 495,670 495,695 C495,786 418,860 324,860 C230,860 154,786 154,695 C154,604 230,530 324,530 C358,530 390,540 416,558 L416,160 Z"/>
+        </group>
+        <!-- Liquid Glass Translucent Core (Electric Pika Gold -> Green/Cyan Prism Tint) -->
+        <path android:pathData="M560,160 L740,160 L640,390 L770,390 L480,760 L535,510 L420,510 L495,295 C495,295 495,670 495,695 C495,786 418,860 324,860 C230,860 154,786 154,695 C154,604 230,530 324,530 C358,530 390,540 416,558 L416,160 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="220"
+                    android:startY="160"
+                    android:endX="740"
+                    android:endY="860"
+                    android:type="linear">
+                    <item android:color="#F2FFE033" android:offset="0.0" />
+                    <item android:color="#EBFFD60A" android:offset="0.55" />
+                    <item android:color="#EB00FF9D" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Liquid Glass Specular Glare Rim -->
         <path
-            android:fillColor="#FFD60A"
+            android:fillColor="#00000000"
+            android:strokeWidth="12"
+            android:strokeColor="#AAFFFFFF"
             android:pathData="M560,160 L740,160 L640,390 L770,390 L480,760 L535,510 L420,510 L495,295 C495,295 495,670 495,695 C495,786 418,860 324,860 C230,860 154,786 154,695 C154,604 230,530 324,530 C358,530 390,540 416,558 L416,160 Z"/>
     </group>
 </vector>

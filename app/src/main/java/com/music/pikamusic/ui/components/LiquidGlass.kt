@@ -60,26 +60,19 @@ internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
  */
 fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
 
-/** Liquid Glass Studio tuned optical defaults for App UI (Android 12+). */
+/** Liquid Glass Studio tuned optical defaults for App UI (Android 12+, 60fps). */
 private const val VIBRANCY = 1.15f
-private const val BLUR_RADIUS_DP = 10f
-private const val LENS_HEIGHT = 0.56f
-private const val LENS_AMOUNT = 0.56f
-private const val LENS_MAX_DP = 48f
+private const val BLUR_RADIUS_DP = 8f
+private const val LENS_HEIGHT = 0.52f
+private const val LENS_AMOUNT = 0.52f
+private const val LENS_MAX_DP = 44f
 private const val SURFACE_OPACITY = 0.34f
 
 /**
  * Resolution fraction the glass surface records and processes its backdrop at.
- *
- * A third, which is what Echo's `glassResolutionScale` comes to at this blur
- * radius. It was briefly raised to a half while the sharp-text bug was being
- * chased — wrongly, as it turned out: the cause was a transparent backdrop, not
- * the resample (see MainActivity's `paintBackdrop`). A third is nine times fewer
- * pixels than full resolution through the colour matrix, the blur and the lens
- * shader, on as many as six surfaces at once in the middle of a fold, and the
- * blur is what hides the upscale.
+ * 0.25f keeps 60fps smooth on mobile GPUs while the blur hides upscaling.
  */
-private const val GLASS_RESOLUTION_SCALE = 0.33f
+private const val GLASS_RESOLUTION_SCALE = 0.25f
 
 /**
  * The blur and resolution under [AppSettings.glassPerformance]. With no lens to
@@ -146,7 +139,6 @@ fun Modifier.lightweightLiquidGlass(
     fallbackColor: Color,
 ): Modifier {
     val useGlass = LocalLiquidGlassEnabled.current && isGlassSupported()
-    val glareAngle = rememberLiquidGlassGlareAngle(active = useGlass)
     val glassTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
     } else {
@@ -166,7 +158,7 @@ fun Modifier.lightweightLiquidGlass(
                     highlight = {
                         Highlight(
                             width = 0.75.dp,
-                            style = HighlightStyle.Default(angle = glareAngle, falloff = 1.1f),
+                            style = HighlightStyle.Default(angle = 45f, falloff = 1.1f),
                         )
                     },
                 )
@@ -239,7 +231,6 @@ fun Modifier.liquidGlass(
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val glareAngle = rememberLiquidGlassGlareAngle(active = true)
     val themeTint = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFFAFAFA)
     } else {
@@ -265,7 +256,7 @@ fun Modifier.liquidGlass(
         highlight = {
             Highlight(
                 width = 0.65.dp,
-                style = HighlightStyle.Default(angle = glareAngle, falloff = 1.0f),
+                style = HighlightStyle.Default(angle = 45f, falloff = 1.0f),
             )
         },
         shadow = { Shadow.Default },

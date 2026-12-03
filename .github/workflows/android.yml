@@ -40,6 +40,13 @@ jobs:
           echo "has_keystore=false" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Cache Debug Keystore for In-Place Updates
+      if: steps.setup_secrets.outputs.has_keystore != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.android/debug.keystore
+        key: pikamusic-debug-keystore-v1
+
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
 
