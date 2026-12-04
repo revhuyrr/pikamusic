@@ -2031,7 +2031,7 @@ fun SettingsScreen(
         if (section == null && searchQuery.isBlank()) {
         Text(
             text = buildAnnotatedString {
-                append("PikaMusic $version • by dev rev  ")
+                append("PikaMusic $version • ")
                 val linkStyles = TextLinkStyles(
                     style = SpanStyle(
                         color = MaterialTheme.colorScheme.primary,
@@ -2042,10 +2042,13 @@ fun SettingsScreen(
                     append("GitHub")
                 }
                 append("  ")
-                withLink(LinkAnnotation.Url("https://github.com/revhuyrr", linkStyles)) {
-                    append("dev rev")
+                withLink(LinkAnnotation.Url("https://t.me/heavensreport", linkStyles)) {
+                    append("Telegram Dev Rev")
                 }
-                append("\nPikaMusic • Powered by dev rev")
+                append("\nPikaMusic • Powered by ")
+                withLink(LinkAnnotation.Url("https://t.me/heavensreport", linkStyles)) {
+                    append("Dev Rev")
+                }
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
