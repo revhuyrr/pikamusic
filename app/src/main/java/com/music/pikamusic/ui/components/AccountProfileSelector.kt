@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -90,12 +91,14 @@ fun AccountProfileSelector(
         )
     }
     Column(
-        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = .48f))
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = .56f))
+            .statusBarsPadding()
             .clickable(onClick = onDismiss),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val cardFill = if (dark) Color(0xFF16161B).copy(alpha = 0.95f) else Color(0xFFFAFAFC).copy(alpha = 0.96f)
         Surface(
-            color = Color.Transparent,
+            color = cardFill,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = shape,
             modifier = Modifier
@@ -104,7 +107,7 @@ fun AccountProfileSelector(
                 .clip(shape)
                 .then(
                     if (reduceDynamicBlur) {
-                        Modifier.background(MaterialTheme.colorScheme.surface)
+                        Modifier.background(cardFill)
                     } else {
                         Modifier.optimizedHazeEffect(
                             state = hazeState,

@@ -1,15 +1,26 @@
 package com.music.pikamusic.data.youtube
 
+import com.music.pikamusic.data.innertube.Innertube
 import com.music.pikamusic.data.innertube.StreamResolver
 import com.music.pikamusic.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
+import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.util.Locale
 
 data class YouTubeVideoItem(
     val videoId: String,
@@ -20,6 +31,7 @@ data class YouTubeVideoItem(
     val viewCount: Long,
     val uploadedText: String?,
     val channelUrl: String? = null,
+    val channelAvatarUrl: String? = null,
 ) {
     fun toSong(): Song = Song(
         videoId = videoId,
@@ -52,6 +64,17 @@ data class YouTubeChannelItem(
     val subscriberCount: Long = -1L,
 )
 
+data class YouTubeChannelDetail(
+    val channelId: String,
+    val name: String,
+    val url: String,
+    val avatarUrl: String?,
+    val bannerUrl: String?,
+    val subscriberCount: Long,
+    val description: String,
+    val videos: List<YouTubeVideoItem>,
+)
+
 data class YouTubeVideoQuality(
     val resolution: String,
     val height: Int,
@@ -75,14 +98,30 @@ data class YouTubePlaybackInfo(
     val relatedVideos: List<YouTubeVideoItem>,
 )
 
+data class SignedInSubscriptionsResult(
+    val channels: List<YouTubeChannelItem>,
+    val videos: List<YouTubeVideoItem>,
+)
+
 /**
- * YouTube browse, search, channels, and full video+audio stream extraction
- * powered by NewPipeExtractor (from NewPipe 0.29.3).
+ * YouTube browse, search, autocomplete suggestions, channels, signed-in Gmail feeds,
+ * and full video+audio stream extraction powered by NewPipeExtractor + Innertube WEB.
  */
 object YouTubeRepository {
 
-    suspend fun loadTrending(kioskId: String? = null): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+    suspend fun loadTrending(
+        kioskId: String? = null,
+        countryCode: String? = null,
+    ): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
         StreamResolver.ensureNewPipeInitialized()
+        val region = countryCode?.takeIf { it.length == 2 }?.uppercase(Locale.ROOT)
+        if (region != null) {
+            runCatching {
+                ServiceList.YouTube.forceLocalization(
+                    Localization(Locale.getDefault().language.ifBlank { "en" }, region),
+                )
+            }
+        }
         runCatching {
             val yt = ServiceList.YouTube
             val extractor = if (kioskId.isNullOrBlank()) {
@@ -95,8 +134,45 @@ object YouTubeRepository {
                 .filterIsInstance<StreamInfoItem>()
                 .mapNotNull(::toVideoItem)
         }.getOrElse {
-            searchVideos("trending music")
+            searchVideos("trending")
         }
+    }
+
+    suspend fun loadHomeFeed(countryCode: String? = null): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+        if (!Innertube.cookie.isNullOrBlank()) {
+            val root = Innertube.youtubeWebBrowse("FEwhat_to_watch", gl = countryCode)
+            val videos = root?.let(::extractWebVideos).orEmpty()
+            if (videos.isNotEmpty()) return@withContext videos
+        }
+        loadTrending(countryCode = countryCode)
+    }
+
+    suspend fun loadSignedInSubscriptions(): SignedInSubscriptionsResult = withContext(Dispatchers.IO) {
+        if (Innertube.cookie.isNullOrBlank()) {
+            return@withContext SignedInSubscriptionsResult(emptyList(), emptyList())
+        }
+        val videosRoot = Innertube.youtubeWebBrowse("FEsubscriptions")
+        val channelsRoot = Innertube.youtubeWebBrowse("FEchannels")
+        val videos = videosRoot?.let(::extractWebVideos).orEmpty()
+        val channels = (channelsRoot?.let(::extractWebChannels).orEmpty() +
+            videosRoot?.let(::extractWebChannels).orEmpty())
+            .distinctBy { it.channelId }
+        SignedInSubscriptionsResult(channels = channels, videos = videos)
+    }
+
+    suspend fun loadSignedInHistory(): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+        if (Innertube.cookie.isNullOrBlank()) return@withContext emptyList()
+        val root = Innertube.youtubeWebBrowse("FEhistory")
+        root?.let(::extractWebVideos).orEmpty()
+    }
+
+    suspend fun getSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        StreamResolver.ensureNewPipeInitialized()
+        runCatching {
+            ServiceList.YouTube.suggestionExtractor.suggestionList(trimmed).take(10)
+        }.getOrDefault(emptyList())
     }
 
     suspend fun searchVideos(
@@ -142,18 +218,42 @@ object YouTubeRepository {
     }
 
     suspend fun loadChannelVideos(channelUrl: String): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
-        if (channelUrl.isBlank()) return@withContext emptyList()
+        loadChannelDetail(channelUrl)?.videos.orEmpty()
+    }
+
+    suspend fun loadChannelDetail(channelUrl: String): YouTubeChannelDetail? = withContext(Dispatchers.IO) {
+        if (channelUrl.isBlank()) return@withContext null
         StreamResolver.ensureNewPipeInitialized()
         runCatching {
             val yt = ServiceList.YouTube
             val info = ChannelInfo.getInfo(yt, channelUrl)
-            val tabLink = info.tabs.firstOrNull() ?: return@runCatching emptyList()
-            val tabExtractor: ChannelTabExtractor = yt.getChannelTabExtractor(tabLink)
-            tabExtractor.fetchPage()
-            tabExtractor.initialPage.items
-                .filterIsInstance<StreamInfoItem>()
-                .mapNotNull(::toVideoItem)
-        }.getOrDefault(emptyList())
+            val videos = runCatching {
+                val tabLink = info.tabs.firstOrNull()
+                if (tabLink != null) {
+                    val tabExtractor: ChannelTabExtractor = yt.getChannelTabExtractor(tabLink)
+                    tabExtractor.fetchPage()
+                    tabExtractor.initialPage.items
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull(::toVideoItem)
+                } else {
+                    emptyList()
+                }
+            }.getOrDefault(emptyList())
+
+            val channelAvatar = info.avatars.lastOrNull()?.url
+            YouTubeChannelDetail(
+                channelId = info.id.orEmpty().ifBlank { channelUrl.substringAfterLast("/") },
+                name = info.name.orEmpty().ifBlank { "Channel" },
+                url = info.url.orEmpty().ifBlank { channelUrl },
+                avatarUrl = channelAvatar,
+                bannerUrl = info.banners.lastOrNull()?.url,
+                subscriberCount = info.subscriberCount,
+                description = info.description.orEmpty(),
+                videos = videos.map {
+                    if (it.channelAvatarUrl == null) it.copy(channelAvatarUrl = channelAvatar) else it
+                },
+            )
+        }.getOrNull()
     }
 
     suspend fun getVideoPlaybackInfo(videoId: String): YouTubePlaybackInfo? = withContext(Dispatchers.IO) {
@@ -207,6 +307,14 @@ object YouTubeRepository {
                     mergedByHeight.putIfAbsent(q.height, q)
                 }
 
+            val uploaderUrl = info.uploaderUrl.orEmpty()
+            var avatarUrl = info.uploaderAvatars.lastOrNull()?.url
+            if (avatarUrl.isNullOrBlank() && uploaderUrl.isNotBlank()) {
+                avatarUrl = runCatching {
+                    ChannelInfo.getInfo(ServiceList.YouTube, uploaderUrl).avatars.lastOrNull()?.url
+                }.getOrNull()
+            }
+
             val related = info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .mapNotNull(::toVideoItem)
@@ -215,9 +323,9 @@ object YouTubeRepository {
                 videoId = videoId,
                 title = info.name.orEmpty().ifBlank { "YouTube Video" },
                 channelName = info.uploaderName.orEmpty().ifBlank { "YouTube" },
-                channelId = info.uploaderUrl.orEmpty().substringAfterLast("/"),
-                channelUrl = info.uploaderUrl.orEmpty(),
-                channelAvatarUrl = info.uploaderAvatars.lastOrNull()?.url,
+                channelId = uploaderUrl.substringAfterLast("/"),
+                channelUrl = uploaderUrl,
+                channelAvatarUrl = avatarUrl,
                 subscriberCount = info.uploaderSubscriberCount,
                 viewCount = info.viewCount,
                 likeCount = info.likeCount,
@@ -241,6 +349,7 @@ object YouTubeRepository {
             viewCount = item.viewCount,
             uploadedText = item.textualUploadDate,
             channelUrl = item.uploaderUrl,
+            channelAvatarUrl = item.uploaderAvatars.lastOrNull()?.url,
         )
     }
 
@@ -253,5 +362,124 @@ object YouTubeRepository {
         val shorts = Regex("/shorts/([A-Za-z0-9_-]{11})").find(url)?.groupValues?.getOrNull(1)
         if (shorts != null) return shorts
         return null
+    }
+
+    private fun extractWebVideos(root: JsonObject): List<YouTubeVideoItem> {
+        val out = LinkedHashMap<String, YouTubeVideoItem>()
+        fun walk(el: JsonElement) {
+            when (el) {
+                is JsonObject -> {
+                    val renderer = el["videoRenderer"]?.jsonObject
+                        ?: el["gridVideoRenderer"]?.jsonObject
+                        ?: el["compactVideoRenderer"]?.jsonObject
+                    if (renderer != null) {
+                        val id = renderer["videoId"]?.jsonPrimitive?.contentOrNull
+                        if (!id.isNullOrBlank() && !out.containsKey(id)) {
+                            val title = readText(renderer["title"]) ?: "YouTube Video"
+                            val channel = readText(renderer["ownerText"])
+                                ?: readText(renderer["shortBylineText"])
+                                ?: readText(renderer["longBylineText"])
+                                ?: "YouTube"
+                            val browseId = findBrowseId(renderer["ownerText"])
+                                ?: findBrowseId(renderer["shortBylineText"])
+                            val thumb = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+                                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                                ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                            val avatar = renderer["channelThumbnailSupportedRenderers"]?.jsonObject
+                                ?.get("channelThumbnailWithLinkRenderer")?.jsonObject
+                                ?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
+                                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                            val durText = readText(renderer["lengthText"])
+                            val uploaded = readText(renderer["publishedTimeText"])
+                            out[id] = YouTubeVideoItem(
+                                videoId = id,
+                                title = title,
+                                channelName = channel,
+                                thumbnailUrl = thumb,
+                                durationSeconds = parseDurationSeconds(durText),
+                                viewCount = 0L,
+                                uploadedText = uploaded,
+                                channelUrl = browseId?.let { "https://www.youtube.com/channel/$it" },
+                                channelAvatarUrl = avatar,
+                            )
+                        }
+                    }
+                    el.values.forEach(::walk)
+                }
+                is JsonArray -> el.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return out.values.toList()
+    }
+
+    private fun extractWebChannels(root: JsonObject): List<YouTubeChannelItem> {
+        val out = LinkedHashMap<String, YouTubeChannelItem>()
+        fun walk(el: JsonElement) {
+            when (el) {
+                is JsonObject -> {
+                    val renderer = el["channelRenderer"]?.jsonObject
+                        ?: el["gridChannelRenderer"]?.jsonObject
+                        ?: el["guideEntryRenderer"]?.jsonObject
+                    if (renderer != null) {
+                        val browseId = renderer["channelId"]?.jsonPrimitive?.contentOrNull
+                            ?: renderer["navigationEndpoint"]?.jsonObject
+                                ?.get("browseEndpoint")?.jsonObject
+                                ?.get("browseId")?.jsonPrimitive?.contentOrNull
+                        if (!browseId.isNullOrBlank() && browseId.startsWith("UC") && !out.containsKey(browseId)) {
+                            val name = readText(renderer["title"])
+                                ?: readText(renderer["formattedTitle"])
+                                ?: "Channel"
+                            val avatar = renderer["thumbnail"]?.jsonObject?.get("thumbnails")?.jsonArray
+                                ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                            out[browseId] = YouTubeChannelItem(
+                                channelId = browseId,
+                                name = name,
+                                url = "https://www.youtube.com/channel/$browseId",
+                                avatarUrl = avatar?.let { if (it.startsWith("//")) "https:$it" else it },
+                            )
+                        }
+                    }
+                    el.values.forEach(::walk)
+                }
+                is JsonArray -> el.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return out.values.toList()
+    }
+
+    private fun readText(el: JsonElement?): String? {
+        val obj = el as? JsonObject ?: return null
+        (obj["simpleText"] as? JsonPrimitive)?.contentOrNull?.let { return it }
+        val runs = obj["runs"] as? JsonArray ?: return null
+        return runs.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
+            .joinToString("")
+            .ifBlank { null }
+    }
+
+    private fun findBrowseId(el: JsonElement?): String? {
+        val obj = el as? JsonObject ?: return null
+        val runs = obj["runs"] as? JsonArray ?: return null
+        for (r in runs) {
+            val id = (r as? JsonObject)?.get("navigationEndpoint")?.jsonObject
+                ?.get("browseEndpoint")?.jsonObject
+                ?.get("browseId")?.jsonPrimitive?.contentOrNull
+            if (!id.isNullOrBlank()) return id
+        }
+        return null
+    }
+
+    private fun parseDurationSeconds(text: String?): Long {
+        if (text.isNullOrBlank()) return 0L
+        val parts = text.trim().split(':').mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            2 -> parts[0] * 60 + parts[1]
+            1 -> parts[0]
+            else -> 0L
+        }
     }
 }

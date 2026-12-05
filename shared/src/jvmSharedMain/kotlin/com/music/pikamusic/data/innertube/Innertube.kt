@@ -1376,4 +1376,46 @@ object Innertube {
             .joinToString("") { "%02x".format(Locale.ROOT, it) }
         return "SAPISIDHASH ${timestamp}_$digest"
     }
+
+    /**
+     * Authenticated (or guest) browse call against plain www.youtube.com WEB client,
+     * used by YouTube Space for signed-in Gmail subscriptions, watch history, and home feed.
+     */
+    suspend fun youtubeWebBrowse(browseId: String, gl: String? = null): JsonObject? = runCatching {
+        val activeCookie = cookie?.takeIf { it.isNotBlank() }
+        val sapisid = activeCookie?.let(::sapisidFrom)
+        val regionCode = gl?.takeIf { it.isNotBlank() } ?: currentRegion
+        client.post("$YOUTUBE_ORIGIN/youtubei/v1/browse") {
+            contentType(ContentType.Application.Json)
+            parameter("prettyPrint", "false")
+            header("X-Origin", YOUTUBE_ORIGIN)
+            header("Origin", YOUTUBE_ORIGIN)
+            header("Referer", "$YOUTUBE_ORIGIN/")
+            header("X-YouTube-Client-Name", WEB_CLIENT_ID)
+            header("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+            header("Accept-Language", acceptLanguageHeader)
+            parameter("hl", currentLanguage)
+            if (activeCookie != null && sapisid != null) {
+                header("Cookie", activeCookie)
+                header("Authorization", sapisidHash(sapisid, YOUTUBE_ORIGIN))
+            }
+            setBody(
+                buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", "WEB")
+                            put("clientVersion", WEB_CLIENT_VERSION)
+                            put("hl", currentLanguage)
+                            put("gl", regionCode)
+                        }
+                        putJsonObject("user") {
+                            put("lockedSafetyMode", false)
+                        }
+                        putJsonObject("request") { put("useSsl", true) }
+                    }
+                    put("browseId", browseId)
+                },
+            )
+        }.body<JsonObject>()
+    }.getOrNull()
 }

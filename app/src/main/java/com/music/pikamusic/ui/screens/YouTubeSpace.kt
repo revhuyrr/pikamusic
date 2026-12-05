@@ -1,11 +1,14 @@
 package com.music.pikamusic.ui.screens
 
+import android.content.Context
+import android.telephony.TelephonyManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,11 +31,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -55,8 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +74,7 @@ import com.music.pikamusic.data.model.Account
 import com.music.pikamusic.data.settings.AppSettings
 import com.music.pikamusic.data.youtube.SavedYouTubeChannel
 import com.music.pikamusic.data.youtube.YouTubeAccountStore
+import com.music.pikamusic.data.youtube.YouTubeChannelDetail
 import com.music.pikamusic.data.youtube.YouTubeChannelItem
 import com.music.pikamusic.data.youtube.YouTubeRepository
 import com.music.pikamusic.data.youtube.YouTubeVideoItem
@@ -76,28 +83,40 @@ import com.music.pikamusic.ui.components.PillSegmentedControl
 import com.music.pikamusic.ui.components.SearchField
 import com.music.pikamusic.ui.components.lightweightLiquidGlass
 import com.music.pikamusic.ui.components.pikaPressScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+private data class ChannelTarget(val url: String, val name: String)
 
 /**
  * Separate YouTube Space inside PikaMusic: own navigation (Home, Subscriptions, Library, Search),
- * own YouTube Video Player (Media3 ExoPlayer + TextureView), and per-account persisted progress.
+ * country-aware suggestions, signed-in Gmail feeds, Channel pages, search autocomplete,
+ * and full Media3 video player.
  */
 @Composable
 fun YouTubeSpace(
     account: Account?,
     signedIn: Boolean,
+    hazeState: HazeState,
     onOpenAccountSelector: () -> Unit,
     onSignInYouTube: () -> Unit,
     onExitToPikaMusic: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val detectedCountry = remember(context) { detectUserCountry(context) }
+
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var activeVideo by remember { mutableStateOf<YouTubeVideoItem?>(null) }
+    var activeChannel by remember { mutableStateOf<ChannelTarget?>(null) }
 
-    BackHandler(enabled = activeVideo != null || selectedTab != 0) {
-        if (activeVideo != null) {
-            activeVideo = null
-        } else if (selectedTab != 0) {
-            selectedTab = 0
+    BackHandler(enabled = activeVideo != null || activeChannel != null || selectedTab != 0) {
+        when {
+            activeVideo != null -> activeVideo = null
+            activeChannel != null -> activeChannel = null
+            selectedTab != 0 -> selectedTab = 0
         }
     }
 
@@ -106,7 +125,11 @@ fun YouTubeSpace(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(hazeState),
+        ) {
             // Top bar for YouTube Space
             Row(
                 modifier = Modifier
@@ -145,34 +168,59 @@ fun YouTubeSpace(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .pikaPressScale()
-                        .clip(CircleShape)
-                        .lightweightLiquidGlass(CircleShape, MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable(onClick = onOpenAccountSelector),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (account?.thumbnailUrl != null) {
-                        AsyncImage(
-                            model = account.thumbnailUrl,
-                            contentDescription = "Account",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().clip(CircleShape),
-                        )
-                    } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.AccountCircle,
-                            contentDescription = "Account",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp),
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
                         )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = detectedCountry.first,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .pikaPressScale()
+                            .clip(CircleShape)
+                            .lightweightLiquidGlass(CircleShape, MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(onClick = onOpenAccountSelector),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (account?.thumbnailUrl != null) {
+                            AsyncImage(
+                                model = account.thumbnailUrl,
+                                contentDescription = "Account",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = "Account",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // Tab content
             Box(modifier = Modifier.weight(1f)) {
                 AnimatedContent(
                     targetState = selectedTab,
@@ -180,39 +228,67 @@ fun YouTubeSpace(
                     label = "youtubeSpaceTabs",
                 ) { tab ->
                     when (tab) {
-                        0 -> YouTubeHomeTab(onPlayVideo = { activeVideo = it })
+                        0 -> YouTubeHomeTab(
+                            countryCode = detectedCountry.first,
+                            countryName = detectedCountry.second,
+                            signedIn = signedIn,
+                            onPlayVideo = { activeVideo = it },
+                            onOpenChannel = { url, name -> activeChannel = ChannelTarget(url, name) },
+                        )
                         1 -> YouTubeSubscriptionsTab(
                             signedIn = signedIn,
                             onSignInYouTube = onSignInYouTube,
                             onPlayVideo = { activeVideo = it },
+                            onOpenChannel = { url, name -> activeChannel = ChannelTarget(url, name) },
                         )
                         2 -> YouTubeLibraryTab(
                             account = account,
                             signedIn = signedIn,
                             onSignInYouTube = onSignInYouTube,
                             onPlayVideo = { activeVideo = it },
+                            onOpenChannel = { url, name -> activeChannel = ChannelTarget(url, name) },
                         )
-                        else -> YouTubeSearchTab(onPlayVideo = { activeVideo = it })
+                        else -> YouTubeSearchTab(
+                            onPlayVideo = { activeVideo = it },
+                            onOpenChannel = { url, name -> activeChannel = ChannelTarget(url, name) },
+                        )
                     }
                 }
             }
         }
 
-        // Liquid Glass bottom navigation pill for YouTube Space
+        // High-contrast bottom navigation bar for YouTube Space
         YouTubeBottomBar(
             selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
+            onSelectTab = {
+                activeChannel = null
+                selectedTab = it
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 10.dp),
         )
 
+        // Channel Page overlay
+        activeChannel?.let { target ->
+            YouTubeChannelSheet(
+                channelUrl = target.url,
+                channelName = target.name,
+                onBack = { activeChannel = null },
+                onPlayVideo = { activeVideo = it },
+            )
+        }
+
         // Full Video Player overlay
         activeVideo?.let { video ->
             YouTubeVideoPlayerSheet(
                 initialVideo = video,
                 onSelectVideo = { activeVideo = it },
+                onOpenChannel = { url, name ->
+                    activeVideo = null
+                    activeChannel = ChannelTarget(url, name)
+                },
                 onClose = { activeVideo = null },
             )
         }
@@ -225,6 +301,10 @@ private fun YouTubeBottomBar(
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val barBg = if (isLight) Color(0xFFF4F4F8).copy(alpha = 0.94f) else Color(0xFF18181F).copy(alpha = 0.94f)
+    val borderCol = if (isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.12f)
+
     val items = remember {
         listOf(
             "Home" to Icons.Rounded.Home,
@@ -236,7 +316,9 @@ private fun YouTubeBottomBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .lightweightLiquidGlass(RoundedCornerShape(30.dp), MaterialTheme.colorScheme.surfaceVariant)
+            .clip(RoundedCornerShape(30.dp))
+            .background(barBg)
+            .border(0.75.dp, borderCol, RoundedCornerShape(30.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
@@ -249,7 +331,7 @@ private fun YouTubeBottomBar(
                     .pikaPressScale()
                     .clip(RoundedCornerShape(22.dp))
                     .background(
-                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                         else Color.Transparent,
                     )
                     .clickable { onSelectTab(index) }
@@ -266,6 +348,7 @@ private fun YouTubeBottomBar(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
@@ -276,28 +359,41 @@ private fun YouTubeBottomBar(
 
 @Composable
 private fun YouTubeHomeTab(
+    countryCode: String,
+    countryName: String,
+    signedIn: Boolean,
     onPlayVideo: (YouTubeVideoItem) -> Unit,
+    onOpenChannel: (String, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var selectedCategory by rememberSaveable { mutableIntStateOf(0) }
     var videos by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    val categories = remember { listOf("Trending", "Music", "Gaming", "Podcasts") }
+    val categories = remember(countryCode) {
+        listOf(
+            if (signedIn) "For You" else "Trending ($countryCode)",
+            "Trending",
+            "Music",
+            "Gaming",
+            "Podcasts",
+        )
+    }
 
     fun load(idx: Int) {
         scope.launch {
             loading = true
             videos = when (idx) {
-                0 -> YouTubeRepository.loadTrending()
-                1 -> YouTubeRepository.searchVideos("official music video", "videos")
-                2 -> YouTubeRepository.searchVideos("gaming", "videos")
-                else -> YouTubeRepository.searchVideos("podcast", "videos")
+                0 -> YouTubeRepository.loadHomeFeed(countryCode)
+                1 -> YouTubeRepository.loadTrending(countryCode = countryCode)
+                2 -> YouTubeRepository.searchVideos("official music video $countryName", "videos")
+                3 -> YouTubeRepository.searchVideos("gaming $countryName", "videos")
+                else -> YouTubeRepository.searchVideos("podcast $countryName", "videos")
             }
             loading = false
         }
     }
 
-    LaunchedEffect(Unit) { load(selectedCategory) }
+    LaunchedEffect(countryCode, signedIn) { load(selectedCategory) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -314,6 +410,14 @@ private fun YouTubeHomeTab(
                 },
             )
         }
+        item {
+            Text(
+                text = "Suggested in $countryName ($countryCode)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
         if (loading) {
             item {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -322,7 +426,15 @@ private fun YouTubeHomeTab(
             }
         } else {
             items(videos, key = { it.videoId }) { video ->
-                YouTubeFeedCard(video = video, onClick = { onPlayVideo(video) })
+                YouTubeFeedCard(
+                    video = video,
+                    onClick = { onPlayVideo(video) },
+                    onOpenChannel = {
+                        video.channelUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                            onOpenChannel(url, video.channelName)
+                        }
+                    },
+                )
             }
         }
     }
@@ -333,9 +445,12 @@ private fun YouTubeSubscriptionsTab(
     signedIn: Boolean,
     onSignInYouTube: () -> Unit,
     onPlayVideo: (YouTubeVideoItem) -> Unit,
+    onOpenChannel: (String, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val subscriptions by YouTubeAccountStore.subscriptions.collectAsStateWithLifecycle()
+    val localSubs by YouTubeAccountStore.subscriptions.collectAsStateWithLifecycle()
+    var remoteChannels by remember { mutableStateOf<List<YouTubeChannelItem>>(emptyList()) }
+    var remoteVideos by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
     var selectedChannel by remember { mutableStateOf<SavedYouTubeChannel?>(null) }
     var channelVideos by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
     var loadingVideos by remember { mutableStateOf(false) }
@@ -344,15 +459,29 @@ private fun YouTubeSubscriptionsTab(
     var searchedChannels by remember { mutableStateOf<List<YouTubeChannelItem>>(emptyList()) }
     var searchingChannels by remember { mutableStateOf(false) }
 
-    LaunchedEffect(subscriptions) {
-        if (selectedChannel == null && subscriptions.isNotEmpty()) {
-            val first = subscriptions.first()
-            selectedChannel = first
+    LaunchedEffect(signedIn) {
+        if (signedIn) {
             loadingVideos = true
-            channelVideos = YouTubeRepository.loadChannelVideos(first.url)
+            val res = YouTubeRepository.loadSignedInSubscriptions()
+            remoteChannels = res.channels
+            remoteVideos = res.videos
             loadingVideos = false
         }
     }
+
+    val mergedChannels = remember(localSubs, remoteChannels) {
+        val map = LinkedHashMap<String, SavedYouTubeChannel>()
+        localSubs.forEach { map[it.channelId] = it }
+        remoteChannels.forEach { ch ->
+            map.putIfAbsent(
+                ch.channelId,
+                SavedYouTubeChannel(ch.channelId, ch.name, ch.url, ch.avatarUrl, ch.subscriberCount),
+            )
+        }
+        map.values.toList()
+    }
+
+    val displayedVideos = if (selectedChannel != null) channelVideos else remoteVideos
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -373,8 +502,8 @@ private fun YouTubeSubscriptionsTab(
                     Icon(Icons.Rounded.AccountCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Sign in with YouTube Account", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Keep your subscriptions & watch history synced per account", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Sign in with Gmail / YouTube", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text("Load all your subscribed YouTube channels & feed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -391,7 +520,7 @@ private fun YouTubeSubscriptionsTab(
                         searchingChannels = false
                     }
                 },
-                placeholder = "Find YouTube channels to subscribe…",
+                placeholder = "Find YouTube channels…",
                 modifier = Modifier
                     .fillMaxWidth()
                     .lightweightLiquidGlass(RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surfaceVariant),
@@ -406,11 +535,12 @@ private fun YouTubeSubscriptionsTab(
             }
         } else if (searchedChannels.isNotEmpty()) {
             items(searchedChannels, key = { it.channelId }) { ch ->
-                val isSub = subscriptions.any { it.channelId == ch.channelId }
+                val isSub = localSubs.any { it.channelId == ch.channelId }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .lightweightLiquidGlass(RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onOpenChannel(ch.url, ch.name) }
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -444,12 +574,26 @@ private fun YouTubeSubscriptionsTab(
             }
         }
 
-        if (subscriptions.isNotEmpty()) {
+        if (mergedChannels.isNotEmpty()) {
             item {
-                Text("Your Subscribed Channels", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Subscribed Channels (${mergedChannels.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (selectedChannel != null && remoteVideos.isNotEmpty()) {
+                        Text(
+                            text = "All",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { selectedChannel = null },
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(subscriptions, key = { it.channelId }) { ch ->
+                    items(mergedChannels, key = { it.channelId }) { ch ->
                         val active = selectedChannel?.channelId == ch.channelId
                         Column(
                             modifier = Modifier
@@ -465,15 +609,27 @@ private fun YouTubeSubscriptionsTab(
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            AsyncImage(
-                                model = ch.avatarUrl,
-                                contentDescription = ch.name,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant),
-                                contentScale = ContentScale.Crop,
-                            )
+                            if (!ch.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ch.avatarUrl,
+                                    contentDescription = ch.name,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(CircleShape)
+                                        .border(if (active) 2.dp else 0.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = ch.name,
@@ -486,10 +642,10 @@ private fun YouTubeSubscriptionsTab(
                     }
                 }
             }
-        } else {
+        } else if (!loadingVideos) {
             item {
                 Text(
-                    text = "No subscriptions yet — search a channel above or tap Subscribe on any video!",
+                    text = "No subscriptions yet — sign in with Gmail or search a channel above!",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -504,8 +660,16 @@ private fun YouTubeSubscriptionsTab(
                 }
             }
         } else {
-            items(channelVideos, key = { it.videoId }) { video ->
-                YouTubeFeedCard(video = video, onClick = { onPlayVideo(video) })
+            items(displayedVideos, key = { it.videoId }) { video ->
+                YouTubeFeedCard(
+                    video = video,
+                    onClick = { onPlayVideo(video) },
+                    onOpenChannel = {
+                        video.channelUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                            onOpenChannel(url, video.channelName)
+                        }
+                    },
+                )
             }
         }
     }
@@ -517,14 +681,29 @@ private fun YouTubeLibraryTab(
     signedIn: Boolean,
     onSignInYouTube: () -> Unit,
     onPlayVideo: (YouTubeVideoItem) -> Unit,
+    onOpenChannel: (String, String) -> Unit,
 ) {
-    val history by YouTubeAccountStore.watchHistory.collectAsStateWithLifecycle()
+    val localHistory by YouTubeAccountStore.watchHistory.collectAsStateWithLifecycle()
     val watchLater by YouTubeAccountStore.watchLater.collectAsStateWithLifecycle()
     val liked by YouTubeAccountStore.likedVideos.collectAsStateWithLifecycle()
     val pauseHistory by YouTubeAccountStore.pauseHistory.collectAsStateWithLifecycle()
     val autoPlayNext by YouTubeAccountStore.autoPlayNext.collectAsStateWithLifecycle()
     val defaultQuality by YouTubeAccountStore.defaultQualityHeight.collectAsStateWithLifecycle()
     val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
+
+    var remoteHistory by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
+    LaunchedEffect(signedIn) {
+        if (signedIn) {
+            remoteHistory = YouTubeRepository.loadSignedInHistory()
+        }
+    }
+
+    val mergedHistory = remember(localHistory, remoteHistory) {
+        val map = LinkedHashMap<String, YouTubeVideoItem>()
+        localHistory.forEach { map[it.videoId] = it.toVideoItem() }
+        remoteHistory.forEach { map.putIfAbsent(it.videoId, it) }
+        map.values.toList()
+    }
 
     var section by rememberSaveable { mutableIntStateOf(0) }
     val sections = remember { listOf("History", "Watch Later", "Liked", "Options") }
@@ -534,7 +713,6 @@ private fun YouTubeLibraryTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Account card
         item {
             Row(
                 modifier = Modifier
@@ -552,12 +730,12 @@ private fun YouTubeLibraryTab(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = if (signedIn) (account?.name ?: "YouTube Account") else "Guest (Sign in to save account progress)",
+                        text = if (signedIn) (account?.name ?: "YouTube Account") else "Guest (Sign in with Gmail to sync)",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "${history.size} watched • ${watchLater.size} saved • ${liked.size} liked",
+                        text = "${mergedHistory.size} watched • ${watchLater.size} saved • ${liked.size} liked",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -575,7 +753,7 @@ private fun YouTubeLibraryTab(
 
         when (section) {
             0 -> {
-                if (history.isNotEmpty()) {
+                if (mergedHistory.isNotEmpty()) {
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             Row(
@@ -587,12 +765,18 @@ private fun YouTubeLibraryTab(
                             ) {
                                 Icon(Icons.Rounded.DeleteOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Clear watch history", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                                Text("Clear local history", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
-                    items(history, key = { "h_${it.videoId}" }) { item ->
-                        YouTubeFeedCard(video = item.toVideoItem(), onClick = { onPlayVideo(item.toVideoItem()) })
+                    items(mergedHistory, key = { "h_${it.videoId}" }) { item ->
+                        YouTubeFeedCard(
+                            video = item,
+                            onClick = { onPlayVideo(item) },
+                            onOpenChannel = {
+                                item.channelUrl?.takeIf { it.isNotBlank() }?.let { onOpenChannel(it, item.channelName) }
+                            },
+                        )
                     }
                 } else {
                     item { EmptyLibraryNote("No watch history yet") }
@@ -601,7 +785,14 @@ private fun YouTubeLibraryTab(
             1 -> {
                 if (watchLater.isNotEmpty()) {
                     items(watchLater, key = { "wl_${it.videoId}" }) { item ->
-                        YouTubeFeedCard(video = item.toVideoItem(), onClick = { onPlayVideo(item.toVideoItem()) })
+                        val v = item.toVideoItem()
+                        YouTubeFeedCard(
+                            video = v,
+                            onClick = { onPlayVideo(v) },
+                            onOpenChannel = {
+                                v.channelUrl?.takeIf { it.isNotBlank() }?.let { onOpenChannel(it, v.channelName) }
+                            },
+                        )
                     }
                 } else {
                     item { EmptyLibraryNote("No Watch Later videos saved") }
@@ -610,7 +801,14 @@ private fun YouTubeLibraryTab(
             2 -> {
                 if (liked.isNotEmpty()) {
                     items(liked, key = { "lk_${it.videoId}" }) { item ->
-                        YouTubeFeedCard(video = item.toVideoItem(), onClick = { onPlayVideo(item.toVideoItem()) })
+                        val v = item.toVideoItem()
+                        YouTubeFeedCard(
+                            video = v,
+                            onClick = { onPlayVideo(v) },
+                            onOpenChannel = {
+                                v.channelUrl?.takeIf { it.isNotBlank() }?.let { onOpenChannel(it, v.channelName) }
+                            },
+                        )
                     }
                 } else {
                     item { EmptyLibraryNote("No liked videos yet") }
@@ -645,34 +843,86 @@ private fun YouTubeLibraryTab(
 @Composable
 private fun YouTubeSearchTab(
     onPlayVideo: (YouTubeVideoItem) -> Unit,
+    onOpenChannel: (String, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var results by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var showSuggestions by remember { mutableStateOf(false) }
+
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            suggestions = emptyList()
+            showSuggestions = false
+            return@LaunchedEffect
+        }
+        delay(220L)
+        suggestions = YouTubeRepository.getSearchSuggestions(query)
+        showSuggestions = suggestions.isNotEmpty()
+    }
+
+    fun submitSearch(term: String) {
+        if (term.isBlank()) return
+        query = term
+        showSuggestions = false
+        scope.launch {
+            loading = true
+            results = YouTubeRepository.searchVideos(term, "videos")
+            loading = false
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
             SearchField(
                 query = query,
-                onQueryChange = { query = it },
-                onSubmit = {
-                    scope.launch {
-                        loading = true
-                        results = YouTubeRepository.searchVideos(query, "videos")
-                        loading = false
-                    }
+                onQueryChange = {
+                    query = it
+                    showSuggestions = it.isNotBlank()
                 },
+                onSubmit = { submitSearch(query) },
                 placeholder = "Search YouTube videos…",
                 modifier = Modifier
                     .fillMaxWidth()
                     .lightweightLiquidGlass(RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surfaceVariant),
             )
         }
+
+        if (showSuggestions && suggestions.isNotEmpty()) {
+            items(suggestions) { suggestion ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pikaPressScale()
+                        .lightweightLiquidGlass(RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { submitSearch(suggestion) }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = suggestion,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         if (loading) {
             item {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -681,7 +931,148 @@ private fun YouTubeSearchTab(
             }
         } else {
             items(results, key = { it.videoId }) { video ->
-                YouTubeFeedCard(video = video, onClick = { onPlayVideo(video) })
+                YouTubeFeedCard(
+                    video = video,
+                    onClick = { onPlayVideo(video) },
+                    onOpenChannel = {
+                        video.channelUrl?.takeIf { it.isNotBlank() }?.let { onOpenChannel(it, video.channelName) }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeChannelSheet(
+    channelUrl: String,
+    channelName: String,
+    onBack: () -> Unit,
+    onPlayVideo: (YouTubeVideoItem) -> Unit,
+) {
+    var detail by remember(channelUrl) { mutableStateOf<YouTubeChannelDetail?>(null) }
+    var loading by remember(channelUrl) { mutableStateOf(true) }
+    val subscriptions by YouTubeAccountStore.subscriptions.collectAsStateWithLifecycle()
+
+    LaunchedEffect(channelUrl) {
+        loading = true
+        detail = YouTubeRepository.loadChannelDetail(channelUrl)
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onBackground)
+            }
+            Text(
+                text = detail?.name ?: channelName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        } else {
+            val ch = detail
+            val channelId = ch?.channelId ?: channelUrl.substringAfterLast("/")
+            val isSubbed = subscriptions.any { it.channelId == channelId }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lightweightLiquidGlass(RoundedCornerShape(18.dp), MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(14.dp),
+                    ) {
+                        if (!ch?.bannerUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = ch!!.bannerUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(92.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!ch?.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ch!!.avatarUrl,
+                                    contentDescription = ch.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(56.dp).clip(CircleShape),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(ch?.name ?: channelName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                if ((ch?.subscriberCount ?: -1L) > 0) {
+                                    Text("${formatCompactNum(ch!!.subscriberCount)} subscribers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .pikaPressScale()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (isSubbed) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primary)
+                                    .clickable {
+                                        YouTubeAccountStore.toggleSubscribe(
+                                            SavedYouTubeChannel(
+                                                channelId = channelId,
+                                                name = ch?.name ?: channelName,
+                                                url = ch?.url ?: channelUrl,
+                                                avatarUrl = ch?.avatarUrl,
+                                                subscriberCount = ch?.subscriberCount ?: -1L,
+                                            ),
+                                        )
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = if (isSubbed) "Subscribed" else "Subscribe",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isSubbed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+                items(ch?.videos.orEmpty(), key = { it.videoId }) { video ->
+                    YouTubeFeedCard(
+                        video = video,
+                        onClick = { onPlayVideo(video) },
+                        onOpenChannel = {},
+                    )
+                }
             }
         }
     }
@@ -717,6 +1108,7 @@ private fun EmptyLibraryNote(text: String) {
 private fun YouTubeFeedCard(
     video: YouTubeVideoItem,
     onClick: () -> Unit,
+    onOpenChannel: () -> Unit,
 ) {
     var stats by remember(video.videoId) { mutableStateOf<YouTubeVoteStats?>(null) }
     LaunchedEffect(video.videoId) {
@@ -764,7 +1156,32 @@ private fun YouTubeFeedCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    .clickable(enabled = !video.channelUrl.isNullOrBlank(), onClick = onOpenChannel),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!video.channelAvatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = video.channelAvatarUrl,
+                        contentDescription = video.channelName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = video.channelName,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = video.title,
@@ -786,6 +1203,7 @@ private fun YouTubeFeedCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(enabled = !video.channelUrl.isNullOrBlank(), onClick = onOpenChannel),
                 )
                 stats?.takeIf { it.likes > 0 || it.dislikes > 0 }?.let { vote ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
@@ -801,6 +1219,17 @@ private fun YouTubeFeedCard(
             }
         }
     }
+}
+
+private fun detectUserCountry(context: Context): Pair<String, String> {
+    val tm = runCatching { context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager }.getOrNull()
+    val code = tm?.networkCountryIso?.takeIf { it.length == 2 }
+        ?: tm?.simCountryIso?.takeIf { it.length == 2 }
+        ?: Locale.getDefault().country.takeIf { it.length == 2 }
+        ?: "US"
+    val upper = code.uppercase(Locale.ROOT)
+    val display = runCatching { Locale("", upper).displayCountry }.getOrNull()?.takeIf { it.isNotBlank() } ?: upper
+    return upper to display
 }
 
 private fun formatCompactNum(count: Long): String = when {

@@ -1,12 +1,15 @@
 package com.music.pikamusic.ui.screens
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Environment
 import android.view.TextureView
+import android.widget.Toast
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -14,11 +17,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,13 +41,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -56,7 +62,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +79,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -101,6 +107,7 @@ import kotlinx.coroutines.delay
 fun YouTubeVideoPlayerSheet(
     initialVideo: YouTubeVideoItem,
     onSelectVideo: (YouTubeVideoItem) -> Unit,
+    onOpenChannel: (channelUrl: String, channelName: String) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -126,6 +133,7 @@ fun YouTubeVideoPlayerSheet(
     var isPlaying by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     var showDescription by remember { mutableStateOf(false) }
 
     val exoPlayer = remember {
@@ -136,9 +144,21 @@ fun YouTubeVideoPlayerSheet(
         ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(Http.transportClient))
     }
 
-    // Restore orientation on close
-    DisposableEffect(Unit) {
+    // Listen to real video dimensions so rotating never stretches the video
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                    if (ratio.isFinite() && ratio > 0.2f) {
+                        videoAspectRatio = ratio
+                    }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
         onDispose {
+            exoPlayer.removeListener(listener)
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             exoPlayer.release()
         }
@@ -179,7 +199,6 @@ fun YouTubeVideoPlayerSheet(
         }
     }
 
-    // Prepare ExoPlayer when quality changes
     LaunchedEffect(selectedQuality) {
         val q = selectedQuality ?: return@LaunchedEffect
         val resumeAt = positionMs
@@ -201,7 +220,6 @@ fun YouTubeVideoPlayerSheet(
         exoPlayer.setPlaybackSpeed(speed)
     }
 
-    // Track playback position, SponsorBlock auto-skip, and auto-play next
     LaunchedEffect(exoPlayer, currentVideo.videoId, sponsorSegments, sponsorBlockEnabled, autoPlayNext) {
         while (true) {
             isPlaying = exoPlayer.isPlaying
@@ -235,8 +253,8 @@ fun YouTubeVideoPlayerSheet(
             .background(Color.Black)
             .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
     ) {
-        // Video Surface + Controls Overlay
-        Box(
+        // Video Surface + Controls Overlay (aspect-ratio preserved — never stretched on rotate)
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
@@ -245,7 +263,15 @@ fun YouTubeVideoPlayerSheet(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { controlsVisible = !controlsVisible },
+            contentAlignment = Alignment.Center,
         ) {
+            val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else (16f / 9f)
+            val videoModifier = if (containerRatio > videoAspectRatio) {
+                Modifier.fillMaxHeight().aspectRatio(videoAspectRatio)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(videoAspectRatio)
+            }
+
             AndroidView(
                 factory = { ctx ->
                     TextureView(ctx).also { tv ->
@@ -255,7 +281,7 @@ fun YouTubeVideoPlayerSheet(
                 update = { tv ->
                     exoPlayer.setVideoTextureView(tv)
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = videoModifier,
             )
 
             if (loadingStreams) {
@@ -286,7 +312,6 @@ fun YouTubeVideoPlayerSheet(
                         .background(Color.Black.copy(alpha = 0.42f))
                         .padding(10.dp),
                 ) {
-                    // Top bar inside video
                     Row(
                         modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,7 +365,6 @@ fun YouTubeVideoPlayerSheet(
                         }
                     }
 
-                    // Center playback controls
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -375,7 +399,6 @@ fun YouTubeVideoPlayerSheet(
                         }
                     }
 
-                    // Bottom scrubber
                     Column(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
                         Slider(
                             value = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
@@ -401,9 +424,11 @@ fun YouTubeVideoPlayerSheet(
         }
 
         if (!isFullscreen) {
-            // Video Details, Actions, Quality Chips, and Up Next
             val info = playbackInfo
             val channelId = info?.channelId?.takeIf { it.isNotBlank() } ?: currentVideo.channelName
+            val channelUrl = info?.channelUrl?.takeIf { it.isNotBlank() } ?: currentVideo.channelUrl.orEmpty()
+            val channelName = info?.channelName ?: currentVideo.channelName
+            val avatarUrl = info?.channelAvatarUrl ?: currentVideo.channelAvatarUrl
             val isSubbed = subscriptions.any { it.channelId == channelId }
             val isLiked = likedVideos.any { it.videoId == currentVideo.videoId }
             val inWatchLater = watchLater.any { it.videoId == currentVideo.videoId }
@@ -451,39 +476,60 @@ fun YouTubeVideoPlayerSheet(
                     }
                 }
 
-                // Channel & Subscribe row
+                // Channel Logo + Name (clickable to open Channel!) + Subscribe
                 item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pikaPressScale()
                             .lightweightLiquidGlass(RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(enabled = channelUrl.isNotBlank()) {
+                                onOpenChannel(channelUrl, channelName)
+                            }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (info?.channelAvatarUrl != null) {
+                        if (!avatarUrl.isNullOrBlank()) {
                             AsyncImage(
-                                model = info.channelAvatarUrl,
-                                contentDescription = info.channelName,
-                                modifier = Modifier.size(38.dp).clip(CircleShape),
+                                model = avatarUrl,
+                                contentDescription = channelName,
+                                modifier = Modifier.size(40.dp).clip(CircleShape),
                                 contentScale = ContentScale.Crop,
                             )
-                            Spacer(Modifier.width(10.dp))
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = channelName,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
+                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = info?.channelName ?: currentVideo.channelName,
+                                text = channelName,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if ((info?.subscriberCount ?: -1L) > 0) {
-                                Text(
-                                    text = "${formatCompact(info!!.subscriberCount)} subscribers",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = if ((info?.subscriberCount ?: -1L) > 0) {
+                                    "${formatCompact(info!!.subscriberCount)} subscribers • Tap to open"
+                                } else {
+                                    "Tap to open channel"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         Box(
                             modifier = Modifier
@@ -496,9 +542,9 @@ fun YouTubeVideoPlayerSheet(
                                     YouTubeAccountStore.toggleSubscribe(
                                         SavedYouTubeChannel(
                                             channelId = channelId,
-                                            name = info?.channelName ?: currentVideo.channelName,
-                                            url = info?.channelUrl ?: currentVideo.channelUrl.orEmpty(),
-                                            avatarUrl = info?.channelAvatarUrl,
+                                            name = channelName,
+                                            url = channelUrl,
+                                            avatarUrl = avatarUrl,
                                             subscriberCount = info?.subscriberCount ?: -1L,
                                         ),
                                     )
@@ -514,7 +560,7 @@ fun YouTubeVideoPlayerSheet(
                     }
                 }
 
-                // Quick actions: Like, Watch Later, Quality chips
+                // Quick actions: Like, Watch Later, Download Video, Quality chips
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
@@ -531,6 +577,22 @@ fun YouTubeVideoPlayerSheet(
                                 label = if (inWatchLater) "Saved" else "Watch Later",
                                 active = inWatchLater,
                                 onClick = { YouTubeAccountStore.toggleWatchLater(currentVideo) },
+                            )
+                        }
+                        item {
+                            ActionChip(
+                                icon = Icons.Rounded.Download,
+                                label = "Download",
+                                active = false,
+                                onClick = {
+                                    val downloadable = info?.qualities?.firstOrNull { !it.isVideoOnly }
+                                        ?: selectedQuality
+                                    if (downloadable != null) {
+                                        enqueueVideoDownload(context, info?.title ?: currentVideo.title, downloadable.videoUrl)
+                                    } else {
+                                        Toast.makeText(context, "Video stream still loading…", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                             )
                         }
                         items(info?.qualities.orEmpty()) { q ->
@@ -616,6 +678,22 @@ fun YouTubeVideoPlayerSheet(
                 }
             }
         }
+    }
+}
+
+private fun enqueueVideoDownload(context: Context, title: String, videoUrl: String) {
+    val safeName = title.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(64).ifBlank { "PikaMusic_Video" }
+    runCatching {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val request = DownloadManager.Request(Uri.parse(videoUrl))
+            .setTitle(title)
+            .setDescription("Downloading YouTube video via PikaMusic")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "PikaMusic/$safeName.mp4")
+        dm.enqueue(request)
+        Toast.makeText(context, "Downloading to Movies/PikaMusic…", Toast.LENGTH_SHORT).show()
+    }.onFailure {
+        Toast.makeText(context, "Download failed: ${it.message}", Toast.LENGTH_SHORT).show()
     }
 }
 

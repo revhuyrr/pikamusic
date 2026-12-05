@@ -3052,6 +3052,7 @@ private fun BitChordApp(
             YouTubeSpace(
                 account = account,
                 signedIn = signedIn,
+                hazeState = hazeState,
                 onOpenAccountSelector = {
                     if (signedIn) viewModel.loadChannels()
                     showAccountSelector = true
