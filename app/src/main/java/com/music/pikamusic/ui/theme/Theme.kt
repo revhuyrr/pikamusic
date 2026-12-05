@@ -160,8 +160,16 @@ fun PikaMusicTheme(
     val colorScheme = baseScheme.copy(
         primary = primaryColor,
         onPrimary = onPrimaryColor,
-        surface = if (darkTheme && amoledPureBlack) Color.Black else baseScheme.surface,
-        surfaceVariant = if (darkTheme && amoledPureBlack) Color(0xFF101012) else baseScheme.surfaceVariant,
+        surface = when {
+            darkTheme && amoledPureBlack -> Color.Black
+            darkTheme -> Color(accentColor.darkSurfaceHex)
+            else -> baseScheme.surface
+        },
+        surfaceVariant = when {
+            darkTheme && amoledPureBlack -> Color(0xFF101012)
+            darkTheme -> Color(accentColor.darkSurfaceVariantHex)
+            else -> baseScheme.surfaceVariant
+        },
     )
     MaterialTheme(
         colorScheme = colorScheme,

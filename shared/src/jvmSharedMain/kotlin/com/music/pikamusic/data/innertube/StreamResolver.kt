@@ -192,6 +192,10 @@ object StreamResolver {
 
     private val init by lazy { NewPipe.init(OkHttpDownloader()) }
 
+    fun ensureNewPipeInitialized() {
+        init
+    }
+
     /**
      * The extractor's own leash on [Http.client].
      *

@@ -280,6 +280,7 @@ fun SettingsScreen(
     val seekStepSeconds by AppSettings.seekStepSeconds.collectAsStateWithLifecycle()
     val keepScreenOnInPlayer by AppSettings.keepScreenOnInPlayer.collectAsStateWithLifecycle()
     val startupTab by AppSettings.startupTab.collectAsStateWithLifecycle()
+    val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
     val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
     val sessionId by AppSettings.audioSessionId.collectAsStateWithLifecycle()
     val outputPcmMode by AppSettings.outputPcmMode.collectAsStateWithLifecycle()
@@ -743,6 +744,21 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { AppSettings.setKeepScreenOnInPlayer(!keepScreenOnInPlayer) },
+                )
+            }
+            val sponsorBlockTitle = stringResource(R.string.sponsor_block)
+            row(sponsorBlockTitle, "sponsor", "skip", "segment", "intro", "outro") {
+                SettingsRow(
+                    icon = SfIcons.AutoAwesome,
+                    title = sponsorBlockTitle,
+                    subtitle = stringResource(R.string.sponsor_block_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = sponsorBlockEnabled,
+                            onCheckedChange = AppSettings::setSponsorBlockEnabled,
+                        )
+                    },
+                    onClick = { AppSettings.setSponsorBlockEnabled(!sponsorBlockEnabled) },
                 )
             }
             val bitPerfectTitle = stringResource(R.string.bit_perfect_output)

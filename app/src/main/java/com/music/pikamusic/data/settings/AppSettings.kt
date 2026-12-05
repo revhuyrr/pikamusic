@@ -132,13 +132,21 @@ enum class ThemeMode(val label: String) {
     SYSTEM("System"), LIGHT("Light"), DARK("Dark")
 }
 
-enum class AccentColor(val label: String, val colorHex: Long, val darkOnPrimary: Boolean) {
-    PIKA_GOLD("Pika Gold", 0xFFFFD60A, true),
-    CLASSIC("Classic", 0xFFFFFFFF, true),
-    BLUE("Blue", 0xFF38BDF8, true),
-    CRIMSON("Crimson", 0xFFFA2D48, false),
-    EMERALD("Emerald", 0xFF10B981, true),
-    VIOLET("Violet", 0xFFA855F7, false),
+enum class AccentColor(
+    val label: String,
+    val colorHex: Long,
+    val darkOnPrimary: Boolean,
+    val darkSurfaceHex: Long,
+    val darkSurfaceVariantHex: Long,
+) {
+    PIKA_GOLD("Pika Gold", 0xFFFFD60A, true, 0xFF121007, 0xFF211E10),
+    CYBER_NEON("Cyber Neon", 0xFF00F0FF, true, 0xFF071217, 0xFF102028),
+    MIDNIGHT_PURPLE("Midnight", 0xFFA855F7, false, 0xFF120B1B, 0xFF211630),
+    ROSE_QUARTZ("Rose", 0xFFFB7185, true, 0xFF180B0F, 0xFF28141A),
+    EMERALD("Emerald", 0xFF10B981, true, 0xFF071510, 0xFF10251D),
+    SUNSET_ORANGE("Sunset", 0xFFFF6B35, true, 0xFF190E08, 0xFF2A1910),
+    CRIMSON("Crimson", 0xFFFA2D48, false, 0xFF16080B, 0xFF261116),
+    CLASSIC("Classic", 0xFFFFFFFF, true, 0xFF0D0D0F, 0xFF1C1C1E),
 }
 
 enum class StartupTab(val label: String) {
@@ -465,6 +473,7 @@ object AppSettings {
     val seekStepSeconds = MutableStateFlow(10)
     val keepScreenOnInPlayer = MutableStateFlow(false)
     val startupTab = MutableStateFlow(StartupTab.HOME)
+    val sponsorBlockEnabled = MutableStateFlow(true)
     val appFont = MutableStateFlow(AppFont.DEFAULT)
 
     /** Keep playing similar music once the queue runs out. */
@@ -1128,6 +1137,7 @@ object AppSettings {
         startupTab.value = runCatching {
             StartupTab.valueOf(prefs.getString(KEY_STARTUP_TAB, null) ?: StartupTab.HOME.name)
         }.getOrDefault(StartupTab.HOME)
+        sponsorBlockEnabled.value = prefs.getBoolean(KEY_SPONSOR_BLOCK_ENABLED, true)
         appFont.value = runCatching {
             AppFont.valueOf(prefs.getString(KEY_APP_FONT, null) ?: AppFont.DEFAULT.name)
         }.getOrDefault(AppFont.DEFAULT)
@@ -1598,6 +1608,11 @@ object AppSettings {
     fun setStartupTab(value: StartupTab) {
         startupTab.value = value
         prefs.edit().putString(KEY_STARTUP_TAB, value.name).apply()
+    }
+
+    fun setSponsorBlockEnabled(value: Boolean) {
+        sponsorBlockEnabled.value = value
+        prefs.edit().putBoolean(KEY_SPONSOR_BLOCK_ENABLED, value).apply()
     }
 
     fun setAppFont(value: AppFont) {
@@ -2500,6 +2515,7 @@ object AppSettings {
     private const val KEY_SEEK_STEP_SECONDS = "seek_step_seconds"
     private const val KEY_KEEP_SCREEN_ON_PLAYER = "keep_screen_on_player"
     private const val KEY_STARTUP_TAB = "startup_tab"
+    private const val KEY_SPONSOR_BLOCK_ENABLED = "sponsor_block_enabled"
     private const val KEY_APP_FONT = "app_font"
     private const val KEY_AUTOPLAY = "autoplay"
     private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"

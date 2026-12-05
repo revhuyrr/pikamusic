@@ -176,7 +176,10 @@ import com.music.pikamusic.ui.components.handleDacVolumeKey
 import com.music.pikamusic.ui.components.VolumeHud
 import com.music.pikamusic.ui.navigation.AppDestination
 import com.music.pikamusic.ui.navigation.AppRoute
+import com.music.pikamusic.data.api.SponsorBlockClient
+import com.music.pikamusic.data.api.SponsorSegment
 import com.music.pikamusic.ui.screens.EqualizerPresetPage
+import com.music.pikamusic.ui.screens.YouTubeScreen
 import com.music.pikamusic.ui.screens.SettingsChoicePage
 import com.music.pikamusic.ui.components.SpotifyImportAlert
 import com.music.pikamusic.ui.screens.WearOsScreen
@@ -609,6 +612,24 @@ private fun BitChordApp(
     // Explore loads the first time it's shown, not at launch beside Home.
     LaunchedEffect(selectedTab) {
         if (selectedTab == TAB_EXPLORE) viewModel.onExploreShown()
+    }
+    val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
+    var sponsorSegments by remember { mutableStateOf<List<SponsorSegment>>(emptyList()) }
+    val playingVideoId = player.song?.videoId
+    LaunchedEffect(playingVideoId, sponsorBlockEnabled) {
+        sponsorSegments = if (sponsorBlockEnabled && !playingVideoId.isNullOrBlank()) {
+            SponsorBlockClient.getSegments(playingVideoId)
+        } else {
+            emptyList()
+        }
+    }
+    LaunchedEffect(sponsorBlockEnabled, sponsorSegments, player.position.positionMs, player.isPlaying) {
+        if (!sponsorBlockEnabled || !player.isPlaying || sponsorSegments.isEmpty()) return@LaunchedEffect
+        val pos = player.position.positionMs
+        val hit = sponsorSegments.firstOrNull { pos in it.startMs..(it.endMs - 500L) }
+        if (hit != null) {
+            player.seekTo(hit.endMs)
+        }
     }
     /**
      * Whether the player's sheet is up. The player is always a full-screen
@@ -3254,6 +3275,13 @@ private fun BitChordApp(
                                 onCleared = { navigator.pop() },
                                 contentPadding = listPadding,
                             )
+                        } else if (pageRoute == AppRoute.YouTube) {
+                            YouTubeScreen(
+                                contentPadding = listPadding,
+                                onPlayVideo = { song ->
+                                    playRadio(song, QueueSource("YouTube", PlaybackSourceType.SEARCH))
+                                },
+                            )
                         } else if (pageRoute == AppRoute.WearOs) {
                             WearOsScreen(contentPadding = listPadding)
                         } else if (pageRoute == AppRoute.DriveBackup) {
@@ -4018,6 +4046,7 @@ private fun BitChordApp(
                     title = when (route) {
                         AppRoute.Spotify -> stringResource(R.string.spotify)
                         AppRoute.Downloads -> stringResource(R.string.downloads)
+                        AppRoute.YouTube -> "YouTube"
                         AppRoute.Discord -> "Discord"
                         AppRoute.History -> stringResource(R.string.history)
                         is AppRoute.LibraryShowAll -> route.shelf.title
@@ -4351,10 +4380,8 @@ private fun BitChordApp(
                             if (!isReleaseDetail) TopBarAccountButton(
                                 account = account,
                                 onClick = {
-                                    if (signedIn) {
-                                        viewModel.loadChannels()
-                                        showAccountSelector = true
-                                    } else navigator.push(AppRoute.Settings)
+                                    if (signedIn) viewModel.loadChannels()
+                                    showAccountSelector = true
                                 },
                                 onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
                             )
@@ -5895,6 +5922,15 @@ private fun BitChordApp(
                 activeAccountId = activeAccountId,
                 activeProfileId = activeProfileId,
                 hazeState = hazeState,
+                isYouTubeMode = route == AppRoute.YouTube,
+                onToggleYouTubeMode = {
+                    showAccountSelector = false
+                    if (route == AppRoute.YouTube) {
+                        navigator.pop()
+                    } else {
+                        navigator.push(AppRoute.YouTube)
+                    }
+                },
                 onSelect = { selected, profile -> viewModel.selectProfile(selected.accountId, profile.profileId) },
                 onAddAccount = {
                     showAccountSelector = false

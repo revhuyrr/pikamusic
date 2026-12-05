@@ -1629,4 +1629,10 @@
     <string name="keep_screen_on_player_subtitle">Prevent screen timeout while PikaMusic is open</string>
     <string name="startup_tab">Startup tab</string>
     <string name="startup_tab_subtitle">Choose which tab opens when launching PikaMusic</string>
+    <string name="sponsor_block">SponsorBlock</string>
+    <string name="sponsor_block_subtitle">Automatically skip sponsor, intro, and non-music segments</string>
+    <string name="switch_to_youtube">Switch to YouTube</string>
+    <string name="switch_to_youtube_subtitle">Browse and play YouTube videos with PikaMusic UI</string>
+    <string name="switch_to_pikamusic">Switch to PikaMusic</string>
+    <string name="switch_to_pikamusic_subtitle">Return to PikaMusic library and recommendations</string>
 </resources>
