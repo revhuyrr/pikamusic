@@ -207,15 +207,24 @@ object YouTubeAccountStore {
         if (::prefs.isInitialized) prefs.edit().putInt(KEY_DEFAULT_QUALITY, height).apply()
     }
 
+    @PublishedApi
+    internal fun getJson(key: String): String? =
+        if (::prefs.isInitialized) prefs.getString(key, null) else null
+
+    @PublishedApi
+    internal fun putJson(key: String, raw: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(key, raw).apply()
+    }
+
     private inline fun <reified T> readList(key: String): List<T> {
-        val raw = prefs.getString(key, null) ?: return emptyList()
+        val raw = getJson(key) ?: return emptyList()
         return runCatching { json.decodeFromString<List<T>>(raw) }.getOrDefault(emptyList())
     }
 
     private inline fun <reified T> writeList(key: String, list: List<T>) {
-        if (!::prefs.isInitialized) return
         runCatching {
-            prefs.edit().putString(key, json.encodeToString(list)).apply()
+            putJson(key, json.encodeToString(list))
         }
     }
 }
