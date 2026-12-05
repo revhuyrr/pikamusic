@@ -6,16 +6,22 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Environment
+import android.view.OrientationEventListener
 import android.view.TextureView
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,8 +72,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -76,20 +81,33 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -163,6 +181,12 @@ fun YouTubeVideoPlayerSheet(
     var speed by remember { mutableFloatStateOf(1.0f) }
     var loopEnabled by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    // What the user asked for, as opposed to [isPlaying], which also drops while
+    // buffering. The play/pause button follows this so it doesn't flicker.
+    var playRequested by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(false) }
+    // Set when fullscreen is left while the phone is still held sideways.
+    var forcePortrait by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var scrubbingFraction by remember { mutableStateOf<Float?>(null) }
@@ -187,6 +211,52 @@ fun YouTubeVideoPlayerSheet(
     val mediaSourceFactory = remember {
         val upstream = OkHttpDataSource.Factory(Http.transportClient)
         ProgressiveMediaSource.Factory(ChunkedDataSource.Factory(upstream, 1L * 1024 * 1024))
+    }
+
+    val configuration = LocalConfiguration.current
+    val isPhone = configuration.smallestScreenWidthDp < 600
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Turning a phone sideways is fullscreen too, not only the fullscreen button.
+    val immersive = isFullscreen || (isPhone && isLandscape && !forcePortrait)
+
+    fun toggleFullscreen() {
+        if (immersive) {
+            isFullscreen = false
+            forcePortrait = isPhone
+        } else {
+            forcePortrait = false
+            isFullscreen = true
+        }
+    }
+
+    BackHandler(enabled = immersive) { toggleFullscreen() }
+
+    // Hide the status (notification) and navigation bars while fullscreen.
+    // A swipe from the edge still brings them back briefly.
+    val view = LocalView.current
+    DisposableEffect(immersive, activity) {
+        val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
+        if (immersive) {
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (immersive) controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Hand rotation back to the system once the phone is upright again.
+    DisposableEffect(forcePortrait) {
+        val sensor = if (forcePortrait) {
+            object : OrientationEventListener(context) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (orientation in 0..20 || orientation in 340..359) forcePortrait = false
+                }
+            }.also { it.enable() }
+        } else {
+            null
+        }
+        onDispose { sensor?.disable() }
     }
 
     DisposableEffect(exoPlayer) {
@@ -219,11 +289,11 @@ fun YouTubeVideoPlayerSheet(
         }
     }
 
-    LaunchedEffect(isFullscreen) {
-        activity?.requestedOrientation = if (isFullscreen) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    LaunchedEffect(isFullscreen, forcePortrait) {
+        activity?.requestedOrientation = when {
+            isFullscreen -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            forcePortrait -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -242,7 +312,11 @@ fun YouTubeVideoPlayerSheet(
         if (pushHistory && next.videoId != currentVideo.videoId) {
             previousVideos = (listOf(currentVideo) + previousVideos).take(20)
         }
+        // Drop the old stream first, or the new video resumes at its position.
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
         positionMs = 0L
+        durationMs = 0L
         scrubbingFraction = null
         currentVideo = next
         onSelectVideo(next)
@@ -307,15 +381,23 @@ fun YouTubeVideoPlayerSheet(
     LaunchedEffect(exoPlayer, currentVideo.videoId, sponsorSegments, sponsorBlockEnabled, autoPlayNext, loopEnabled) {
         while (true) {
             isPlaying = exoPlayer.isPlaying
+            playRequested = exoPlayer.playWhenReady && exoPlayer.playbackState != Player.STATE_ENDED
+            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
             if (scrubbingFraction == null) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             }
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
 
             if (sponsorBlockEnabled && isPlaying && sponsorSegments.isNotEmpty()) {
-                val hit = sponsorSegments.firstOrNull { positionMs in it.startMs..(it.endMs - 500L) }
+                val now = exoPlayer.currentPosition
+                val hit = sponsorSegments.firstOrNull { now in it.startMs..(it.endMs - 500L) }
                 if (hit != null) {
+                    // Must be an exact seek: CLOSEST_SYNC can land on a keyframe
+                    // still inside the segment, which skips again forever.
+                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
                     exoPlayer.seekTo(hit.endMs)
+                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    positionMs = hit.endMs
                     seekIndicatorText = "Skipped ${hit.category}"
                 }
             }
@@ -336,13 +418,13 @@ fun YouTubeVideoPlayerSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
+                .then(if (immersive) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
         ) {
             // iPhone / iOS-style Video Viewport
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
+                    .then(if (immersive) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
                     .background(Color.Black)
                     .pointerInput(Unit) {
                         detectTapGestures(
@@ -371,7 +453,7 @@ fun YouTubeVideoPlayerSheet(
                     modifier = videoModifier,
                 )
 
-                if (loadingStreams) {
+                if (loadingStreams || (isBuffering && streamError == null)) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
                 }
 
@@ -417,6 +499,7 @@ fun YouTubeVideoPlayerSheet(
                                     ),
                                 ),
                             )
+                            .then(if (immersive) Modifier.displayCutoutPadding() else Modifier)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         // Top bar: Minimize + Title & Channel on left, Quality badge + Settings + Fullscreen on right
@@ -483,12 +566,12 @@ fun YouTubeVideoPlayerSheet(
                                     }
                                 }
                                 Icon(
-                                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    imageVector = if (immersive) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                     contentDescription = "Fullscreen",
                                     tint = Color.White,
                                     modifier = Modifier
                                         .size(24.dp)
-                                        .clickable { isFullscreen = !isFullscreen },
+                                        .clickable { toggleFullscreen() },
                                 )
                             }
                         }
@@ -516,17 +599,26 @@ fun YouTubeVideoPlayerSheet(
                                     },
                             )
                             Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                imageVector = if (playRequested) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = "Play/Pause",
                                 tint = Color.White,
                                 modifier = Modifier
                                     .size(48.dp)
+                                    // The loading spinner takes this spot.
+                                    .alpha(if (loadingStreams || isBuffering) 0f else 1f)
                                     .pikaPressScale()
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                     ) {
-                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                            exoPlayer.seekTo(0L)
+                                            exoPlayer.play()
+                                            playRequested = true
+                                        } else {
+                                            playRequested = !exoPlayer.playWhenReady
+                                            exoPlayer.playWhenReady = playRequested
+                                        }
                                     },
                             )
                             Icon(
@@ -557,39 +649,42 @@ fun YouTubeVideoPlayerSheet(
                                 positionMs
                             }
                             val remainingMs = (durationMs - displayTimeMs).coerceAtLeast(0L)
-                            Slider(
-                                value = displayFraction,
-                                onValueChange = { frac -> scrubbingFraction = frac },
-                                onValueChangeFinished = {
-                                    val targetFrac = scrubbingFraction ?: return@Slider
-                                    if (durationMs > 0) {
+                            IosScrubber(
+                                fraction = displayFraction,
+                                scrubbing = scrubbingFraction != null,
+                                onScrub = { frac -> scrubbingFraction = frac },
+                                onScrubFinished = {
+                                    val targetFrac = scrubbingFraction
+                                    if (targetFrac != null && durationMs > 0) {
                                         val targetMs = (targetFrac * durationMs).toLong()
                                         exoPlayer.seekTo(targetMs)
                                         positionMs = targetMs
                                     }
                                     scrubbingFraction = null
                                 },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color.White,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(22.dp),
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = formatMs(displayTimeMs),
-                                    color = Color.White.copy(alpha = 0.88f),
+                                // Elapsed on the left, time left on the right, as on iPhone.
+                                // Tabular digits keep the labels from jittering.
+                                val timeStyle = TextStyle(
                                     fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                )
+                                val timeColor = Color.White.copy(alpha = if (scrubbingFraction != null) 1f else 0.72f)
+                                Text(
+                                    text = if (durationMs > 0) formatMs(displayTimeMs) else "--:--",
+                                    color = timeColor,
+                                    style = timeStyle,
                                 )
                                 Text(
-                                    text = "-${formatMs(remainingMs)}",
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    fontSize = 12.sp,
+                                    text = if (durationMs > 0) "-${formatMs(remainingMs)}" else "--:--",
+                                    color = timeColor,
+                                    style = timeStyle,
                                 )
                             }
                         }
@@ -597,7 +692,7 @@ fun YouTubeVideoPlayerSheet(
                 }
             }
 
-            if (!isFullscreen) {
+            if (!immersive) {
                 val info = playbackInfo
                 val channelId = info?.channelId?.takeIf { it.isNotBlank() } ?: currentVideo.channelName
                 val channelUrl = info?.channelUrl?.takeIf { it.isNotBlank() } ?: currentVideo.channelUrl.orEmpty()
@@ -952,6 +1047,69 @@ fun YouTubeVideoPlayerSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The iOS video scrubber: a thumbless rounded bar that grows while held.
+ * Tapping or dragging anywhere along it moves the position; the seek itself
+ * happens on release.
+ */
+@Composable
+private fun IosScrubber(
+    fraction: Float,
+    scrubbing: Boolean,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: () -> Unit,
+) {
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    val currentOnFinished by rememberUpdatedState(onScrubFinished)
+    val barHeight by animateDpAsState(if (scrubbing) 12.dp else 6.dp, label = "scrubberHeight")
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .padding(horizontal = 4.dp)
+            .semantics {
+                contentDescription = "Video position"
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                setProgress { target ->
+                    currentOnScrub(target.coerceIn(0f, 1f))
+                    currentOnFinished()
+                    true
+                }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    fun fractionAt(x: Float) = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val down = awaitFirstDown()
+                    down.consume()
+                    currentOnScrub(fractionAt(down.position.x))
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        if (!change.pressed) break
+                        currentOnScrub(fractionAt(change.position.x))
+                    }
+                    currentOnFinished()
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(barHeight)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.30f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .background(Color.White.copy(alpha = if (scrubbing) 1f else 0.85f)),
+            )
         }
     }
 }
