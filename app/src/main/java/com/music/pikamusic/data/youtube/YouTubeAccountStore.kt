@@ -60,8 +60,8 @@ object YouTubeAccountStore {
     private const val KEY_AUTOPLAY_NEXT = "yt_autoplay_next"
     private const val KEY_DEFAULT_QUALITY = "yt_default_quality"
 
-    private val json = Json { ignoreUnknownKeys = true }
-    private lateinit var prefs: SharedPreferences
+    @PublishedApi internal val json = Json { ignoreUnknownKeys = true }
+    @PublishedApi internal lateinit var prefs: SharedPreferences
     private var accountKey: String = "guest"
 
     private val _subscriptions = MutableStateFlow<List<SavedYouTubeChannel>>(emptyList())

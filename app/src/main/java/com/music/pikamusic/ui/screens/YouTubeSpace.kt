@@ -154,9 +154,9 @@ fun YouTubeSpace(
                         .clickable(onClick = onOpenAccountSelector),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (account?.avatarUrl != null) {
+                    if (account?.thumbnailUrl != null) {
                         AsyncImage(
-                            model = account.avatarUrl,
+                            model = account.thumbnailUrl,
                             contentDescription = "Account",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
@@ -544,8 +544,8 @@ private fun YouTubeLibraryTab(
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (account?.avatarUrl != null) {
-                    AsyncImage(model = account.avatarUrl, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                if (account?.thumbnailUrl != null) {
+                    AsyncImage(model = account.thumbnailUrl, contentDescription = null, modifier = Modifier.size(40.dp).clip(CircleShape), contentScale = ContentScale.Crop)
                 } else {
                     Icon(Icons.Rounded.AccountCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
                 }

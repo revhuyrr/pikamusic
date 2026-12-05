@@ -183,9 +183,10 @@ fun YouTubeVideoPlayerSheet(
     LaunchedEffect(selectedQuality) {
         val q = selectedQuality ?: return@LaunchedEffect
         val resumeAt = positionMs
-        val source = if (q.isVideoOnly && !q.audioUrl.isNullOrBlank()) {
+        val audioUrl = q.audioUrl
+        val source = if (q.isVideoOnly && !audioUrl.isNullOrBlank()) {
             val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(q.videoUrl))
-            val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(q.audioUrl))
+            val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(audioUrl))
             MergingMediaSource(videoSource, audioSource)
         } else {
             mediaSourceFactory.createMediaSource(MediaItem.fromUri(q.videoUrl))
@@ -273,7 +274,7 @@ fun YouTubeVideoPlayerSheet(
                 )
             }
 
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = controlsVisible,
                 enter = fadeIn(),
                 exit = fadeOut(),
