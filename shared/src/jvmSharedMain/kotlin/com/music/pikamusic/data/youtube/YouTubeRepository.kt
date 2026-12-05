@@ -13,10 +13,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
+import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -117,7 +119,8 @@ object YouTubeRepository {
         val region = countryCode?.takeIf { it.length == 2 }?.uppercase(Locale.ROOT)
         if (region != null) {
             runCatching {
-                ServiceList.YouTube.forceLocalization(
+                NewPipe.setPreferredContentCountry(ContentCountry(region))
+                NewPipe.setPreferredLocalization(
                     Localization(Locale.getDefault().language.ifBlank { "en" }, region),
                 )
             }
