@@ -613,24 +613,6 @@ private fun BitChordApp(
     LaunchedEffect(selectedTab) {
         if (selectedTab == TAB_EXPLORE) viewModel.onExploreShown()
     }
-    val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
-    var sponsorSegments by remember { mutableStateOf<List<SponsorSegment>>(emptyList()) }
-    val playingVideoId = player.song?.videoId
-    LaunchedEffect(playingVideoId, sponsorBlockEnabled) {
-        sponsorSegments = if (sponsorBlockEnabled && !playingVideoId.isNullOrBlank()) {
-            SponsorBlockClient.getSegments(playingVideoId)
-        } else {
-            emptyList()
-        }
-    }
-    LaunchedEffect(sponsorBlockEnabled, sponsorSegments, player.position.positionMs, player.isPlaying) {
-        if (!sponsorBlockEnabled || !player.isPlaying || sponsorSegments.isEmpty()) return@LaunchedEffect
-        val pos = player.position.positionMs
-        val hit = sponsorSegments.firstOrNull { pos in it.startMs..(it.endMs - 500L) }
-        if (hit != null) {
-            player.seekTo(hit.endMs)
-        }
-    }
     /**
      * Whether the player's sheet is up. The player is always a full-screen
      * take-over raised over the page, on every window size — the library
@@ -1170,6 +1152,24 @@ private fun BitChordApp(
     }
     val controller = rememberMediaController()
     val player = rememberPlayerState(controller)
+    val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
+    var sponsorSegments by remember { mutableStateOf<List<SponsorSegment>>(emptyList()) }
+    val playingVideoId = player.song?.videoId
+    LaunchedEffect(playingVideoId, sponsorBlockEnabled) {
+        sponsorSegments = if (sponsorBlockEnabled && !playingVideoId.isNullOrBlank()) {
+            SponsorBlockClient.getSegments(playingVideoId)
+        } else {
+            emptyList()
+        }
+    }
+    LaunchedEffect(sponsorBlockEnabled, sponsorSegments, player.position.positionMs, player.isPlaying) {
+        if (!sponsorBlockEnabled || !player.isPlaying || sponsorSegments.isEmpty()) return@LaunchedEffect
+        val pos = player.position.positionMs
+        val hit = sponsorSegments.firstOrNull { pos in it.startMs..(it.endMs - 500L) }
+        if (hit != null) {
+            player.seekTo(hit.endMs)
+        }
+    }
     val queueUndo by QueueScreenUndo.notice.collectAsStateWithLifecycle()
     // A music video's picture follows this controller's clock — see [MusicVideoEngine].
     DisposableEffect(controller) {
