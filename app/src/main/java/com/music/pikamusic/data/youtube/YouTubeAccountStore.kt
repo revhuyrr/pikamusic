@@ -59,6 +59,7 @@ object YouTubeAccountStore {
     private const val KEY_PAUSE_HISTORY = "yt_pause_history"
     private const val KEY_AUTOPLAY_NEXT = "yt_autoplay_next"
     private const val KEY_DEFAULT_QUALITY = "yt_default_quality"
+    private const val KEY_PREFERRED_AUDIO_LANG = "yt_preferred_audio_lang"
 
     @PublishedApi internal val json = Json { ignoreUnknownKeys = true }
     @PublishedApi internal lateinit var prefs: SharedPreferences
@@ -85,12 +86,19 @@ object YouTubeAccountStore {
     private val _defaultQualityHeight = MutableStateFlow(720)
     val defaultQualityHeight = _defaultQualityHeight.asStateFlow()
 
+    private val _preferredAudioLanguage = MutableStateFlow("default")
+    val preferredAudioLanguage = _preferredAudioLanguage.asStateFlow()
+
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory = _searchHistory.asStateFlow()
+
     fun init(context: Context, initialAccountId: String? = null) {
         if (!::prefs.isInitialized) {
             prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             _pauseHistory.value = prefs.getBoolean(KEY_PAUSE_HISTORY, false)
             _autoPlayNext.value = prefs.getBoolean(KEY_AUTOPLAY_NEXT, true)
             _defaultQualityHeight.value = prefs.getInt(KEY_DEFAULT_QUALITY, 720)
+            _preferredAudioLanguage.value = prefs.getString(KEY_PREFERRED_AUDIO_LANG, "default") ?: "default"
         }
         setAccountKey(initialAccountId)
     }
@@ -102,6 +110,7 @@ object YouTubeAccountStore {
         _watchHistory.value = readList("history_$accountKey")
         _watchLater.value = readList("watchlater_$accountKey")
         _likedVideos.value = readList("liked_$accountKey")
+        _searchHistory.value = readList("search_$accountKey")
     }
 
     fun isSubscribed(channelId: String): Boolean =
@@ -205,6 +214,19 @@ object YouTubeAccountStore {
     fun setDefaultQualityHeight(height: Int) {
         _defaultQualityHeight.value = height
         if (::prefs.isInitialized) prefs.edit().putInt(KEY_DEFAULT_QUALITY, height).apply()
+    }
+
+    fun setPreferredAudioLanguage(lang: String) {
+        _preferredAudioLanguage.value = lang
+        if (::prefs.isInitialized) prefs.edit().putString(KEY_PREFERRED_AUDIO_LANG, lang).apply()
+    }
+
+    fun recordSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank() || _pauseHistory.value) return
+        val updated = (listOf(trimmed) + _searchHistory.value.filterNot { it.equals(trimmed, ignoreCase = true) }).take(20)
+        _searchHistory.value = updated
+        writeList("search_$accountKey", updated)
     }
 
     @PublishedApi

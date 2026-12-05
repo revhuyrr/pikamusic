@@ -13,6 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
@@ -20,6 +21,7 @@ import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.util.Locale
@@ -85,6 +87,15 @@ data class YouTubeVideoQuality(
     val isVideoOnly: Boolean,
 )
 
+data class YouTubeAudioTrack(
+    val trackId: String,
+    val label: String,
+    val languageCode: String?,
+    val url: String,
+    val bitrate: Int,
+    val isOriginal: Boolean,
+)
+
 data class YouTubePlaybackInfo(
     val videoId: String,
     val title: String,
@@ -97,6 +108,7 @@ data class YouTubePlaybackInfo(
     val likeCount: Long,
     val description: String,
     val qualities: List<YouTubeVideoQuality>,
+    val audioTracks: List<YouTubeAudioTrack>,
     val relatedVideos: List<YouTubeVideoItem>,
 )
 
@@ -266,22 +278,65 @@ object YouTubeRepository {
             val url = "https://www.youtube.com/watch?v=$videoId"
             val info = StreamInfo.getInfo(ServiceList.YouTube, url)
 
-            val bestAudio = info.audioStreams
+            // Group audio streams by track/language; prefer Original track & M4A for fast seeking
+            val groupedAudio = info.audioStreams
                 .filter { !it.content.isNullOrBlank() }
-                .maxByOrNull { it.averageBitrate }
-                ?.content
+                .groupBy { s ->
+                    s.audioTrackId?.takeIf { it.isNotBlank() }
+                        ?: s.audioLocale?.language?.takeIf { it.isNotBlank() }
+                        ?: "original"
+                }
 
-            val dashQualities = if (bestAudio != null) {
+            val audioTracks = groupedAudio.mapNotNull { (trackId, streams) ->
+                val picked = streams
+                    .sortedWith(
+                        compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
+                            it.format == MediaFormat.M4A
+                        }.thenByDescending { it.averageBitrate },
+                    )
+                    .firstOrNull() ?: return@mapNotNull null
+                val isOrig = picked.audioTrackType == AudioTrackType.ORIGINAL || picked.audioTrackType == null
+                val langCode = picked.audioLocale?.language?.takeIf { it.isNotBlank() }
+                val baseName = picked.audioTrackName?.takeIf { it.isNotBlank() }
+                    ?: picked.audioLocale?.displayName?.takeIf { it.isNotBlank() }
+                    ?: "Default"
+                val label = if (isOrig && !baseName.contains("Original", ignoreCase = true) && groupedAudio.size > 1) {
+                    "$baseName (Default)"
+                } else if (isOrig && groupedAudio.size == 1) {
+                    "Default"
+                } else {
+                    baseName
+                }
+                YouTubeAudioTrack(
+                    trackId = trackId,
+                    label = label,
+                    languageCode = langCode,
+                    url = picked.content,
+                    bitrate = picked.averageBitrate,
+                    isOriginal = isOrig,
+                )
+            }.sortedByDescending { it.isOriginal }
+
+            val defaultAudioUrl = (audioTracks.firstOrNull { it.isOriginal } ?: audioTracks.firstOrNull())?.url
+
+            val dashQualities = if (defaultAudioUrl != null) {
                 info.videoOnlyStreams
                     .filter { !it.content.isNullOrBlank() && it.height in 240..1080 }
                     .groupBy { it.height }
                     .mapNotNull { (height, streams) ->
-                        val picked = streams.maxByOrNull { it.bitrate } ?: return@mapNotNull null
+                        // Prefer MPEG_4 (H.264) for fastest hardware keyframe seeking on Android
+                        val picked = streams
+                            .sortedWith(
+                                compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
+                                    it.format == MediaFormat.MPEG_4
+                                }.thenByDescending { it.bitrate },
+                            )
+                            .firstOrNull() ?: return@mapNotNull null
                         YouTubeVideoQuality(
                             resolution = "${height}p",
                             height = height,
                             videoUrl = picked.content,
-                            audioUrl = bestAudio,
+                            audioUrl = defaultAudioUrl,
                             isVideoOnly = true,
                         )
                     }
@@ -334,6 +389,7 @@ object YouTubeRepository {
                 likeCount = info.likeCount,
                 description = info.description?.content.orEmpty(),
                 qualities = mergedByHeight.values.toList(),
+                audioTracks = audioTracks,
                 relatedVideos = related,
             )
         }.getOrNull()

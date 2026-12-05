@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Environment
@@ -13,7 +14,9 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,15 +43,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,7 +79,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -82,7 +94,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import coil3.compose.AsyncImage
@@ -94,14 +108,23 @@ import com.music.pikamusic.data.api.YouTubeVoteStats
 import com.music.pikamusic.data.settings.AppSettings
 import com.music.pikamusic.data.youtube.SavedYouTubeChannel
 import com.music.pikamusic.data.youtube.YouTubeAccountStore
+import com.music.pikamusic.data.youtube.YouTubeAudioTrack
 import com.music.pikamusic.data.youtube.YouTubePlaybackInfo
 import com.music.pikamusic.data.youtube.YouTubeRepository
 import com.music.pikamusic.data.youtube.YouTubeVideoItem
 import com.music.pikamusic.data.youtube.YouTubeVideoQuality
+import com.music.pikamusic.ui.components.IosSwitch
+import com.music.pikamusic.ui.components.PillSegmentedControl
 import com.music.pikamusic.ui.components.lightweightLiquidGlass
 import com.music.pikamusic.ui.components.pikaPressScale
 import kotlinx.coroutines.delay
 
+/**
+ * iPhone / iOS-style YouTube Video Player powered by Media3 ExoPlayer + TextureView.
+ * Supports smooth seeking (CLOSEST_SYNC + scrub-on-release), Quality & Audio Language
+ * selection (defaulting to Original language), Double-Tap +/-10s, Previous/Next,
+ * Loop, Share, Dislikes, SponsorBlock, Download, and Channel opening.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 fun YouTubeVideoPlayerSheet(
@@ -114,37 +137,51 @@ fun YouTubeVideoPlayerSheet(
     val activity = remember(context) { context.findActivity() }
     val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
     val defaultQuality by YouTubeAccountStore.defaultQualityHeight.collectAsStateWithLifecycle()
+    val preferredAudioLang by YouTubeAccountStore.preferredAudioLanguage.collectAsStateWithLifecycle()
     val autoPlayNext by YouTubeAccountStore.autoPlayNext.collectAsStateWithLifecycle()
     val subscriptions by YouTubeAccountStore.subscriptions.collectAsStateWithLifecycle()
     val watchLater by YouTubeAccountStore.watchLater.collectAsStateWithLifecycle()
     val likedVideos by YouTubeAccountStore.likedVideos.collectAsStateWithLifecycle()
 
     var currentVideo by remember(initialVideo.videoId) { mutableStateOf(initialVideo) }
+    var previousVideos by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
     var playbackInfo by remember(currentVideo.videoId) { mutableStateOf<YouTubePlaybackInfo?>(null) }
     var voteStats by remember(currentVideo.videoId) { mutableStateOf<YouTubeVoteStats?>(null) }
     var sponsorSegments by remember(currentVideo.videoId) { mutableStateOf<List<SponsorSegment>>(emptyList()) }
     var selectedQuality by remember(currentVideo.videoId) { mutableStateOf<YouTubeVideoQuality?>(null) }
+    var selectedAudioTrack by remember(currentVideo.videoId) { mutableStateOf<YouTubeAudioTrack?>(null) }
     var loadingStreams by remember(currentVideo.videoId) { mutableStateOf(true) }
     var streamError by remember(currentVideo.videoId) { mutableStateOf<String?>(null) }
 
     var isFullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var showPlayerSettings by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1.0f) }
+    var loopEnabled by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var scrubbingFraction by remember { mutableStateOf<Float?>(null) }
+    var seekIndicatorText by remember { mutableStateOf<String?>(null) }
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     var showDescription by remember { mutableStateOf(false) }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            }
     }
 
     val mediaSourceFactory = remember {
         ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(Http.transportClient))
     }
 
-    // Listen to real video dimensions so rotating never stretches the video
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -172,7 +209,27 @@ fun YouTubeVideoPlayerSheet(
         }
     }
 
-    // Load video+audio streams, SponsorBlock, and ReturnYouTubeDislike
+    LaunchedEffect(loopEnabled) {
+        exoPlayer.repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    LaunchedEffect(seekIndicatorText) {
+        if (seekIndicatorText != null) {
+            delay(750L)
+            seekIndicatorText = null
+        }
+    }
+
+    fun playVideo(next: YouTubeVideoItem, pushHistory: Boolean = true) {
+        if (pushHistory && next.videoId != currentVideo.videoId) {
+            previousVideos = (listOf(currentVideo) + previousVideos).take(20)
+        }
+        positionMs = 0L
+        scrubbingFraction = null
+        currentVideo = next
+        onSelectVideo(next)
+    }
+
     LaunchedEffect(currentVideo.videoId) {
         loadingStreams = true
         streamError = null
@@ -184,9 +241,18 @@ fun YouTubeVideoPlayerSheet(
             loadingStreams = false
             return@LaunchedEffect
         }
-        val preferred = info.qualities.firstOrNull { it.height <= defaultQuality }
+        val preferredQual = info.qualities.firstOrNull { it.height <= defaultQuality }
             ?: info.qualities.lastOrNull()
-        selectedQuality = preferred
+        val preferredAudio = if (preferredAudioLang == "default") {
+            info.audioTracks.firstOrNull { it.isOriginal } ?: info.audioTracks.firstOrNull()
+        } else {
+            info.audioTracks.firstOrNull {
+                it.languageCode.equals(preferredAudioLang, ignoreCase = true) ||
+                    it.label.contains(preferredAudioLang, ignoreCase = true)
+            } ?: info.audioTracks.firstOrNull { it.isOriginal } ?: info.audioTracks.firstOrNull()
+        }
+        selectedAudioTrack = preferredAudio
+        selectedQuality = preferredQual
         loadingStreams = false
     }
 
@@ -199,10 +265,10 @@ fun YouTubeVideoPlayerSheet(
         }
     }
 
-    LaunchedEffect(selectedQuality) {
+    LaunchedEffect(selectedQuality, selectedAudioTrack) {
         val q = selectedQuality ?: return@LaunchedEffect
-        val resumeAt = positionMs
-        val audioUrl = q.audioUrl
+        val resumeAt = exoPlayer.currentPosition.coerceAtLeast(positionMs)
+        val audioUrl = selectedAudioTrack?.url ?: q.audioUrl
         val source = if (q.isVideoOnly && !audioUrl.isNullOrBlank()) {
             val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(q.videoUrl))
             val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(audioUrl))
@@ -220,460 +286,663 @@ fun YouTubeVideoPlayerSheet(
         exoPlayer.setPlaybackSpeed(speed)
     }
 
-    LaunchedEffect(exoPlayer, currentVideo.videoId, sponsorSegments, sponsorBlockEnabled, autoPlayNext) {
+    LaunchedEffect(exoPlayer, currentVideo.videoId, sponsorSegments, sponsorBlockEnabled, autoPlayNext, loopEnabled) {
         while (true) {
             isPlaying = exoPlayer.isPlaying
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (scrubbingFraction == null) {
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            }
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
 
             if (sponsorBlockEnabled && isPlaying && sponsorSegments.isNotEmpty()) {
                 val hit = sponsorSegments.firstOrNull { positionMs in it.startMs..(it.endMs - 500L) }
                 if (hit != null) {
                     exoPlayer.seekTo(hit.endMs)
+                    seekIndicatorText = "Skipped ${hit.category}"
                 }
             }
 
-            if (exoPlayer.playbackState == Player.STATE_ENDED && autoPlayNext) {
+            if (!loopEnabled && exoPlayer.playbackState == Player.STATE_ENDED && autoPlayNext) {
                 val next = playbackInfo?.relatedVideos?.firstOrNull()
                 if (next != null) {
-                    positionMs = 0L
-                    currentVideo = next
-                    onSelectVideo(next)
+                    playVideo(next)
                 }
             }
-            delay(400L)
+            delay(350L)
         }
     }
 
-    val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    val speeds = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
-    ) {
-        // Video Surface + Controls Overlay (aspect-ratio preserved — never stretched on rotate)
-        BoxWithConstraints(
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
-                .background(Color.Black)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { controlsVisible = !controlsVisible },
-            contentAlignment = Alignment.Center,
+                .fillMaxSize()
+                .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
         ) {
-            val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else (16f / 9f)
-            val videoModifier = if (containerRatio > videoAspectRatio) {
-                Modifier.fillMaxHeight().aspectRatio(videoAspectRatio)
-            } else {
-                Modifier.fillMaxWidth().aspectRatio(videoAspectRatio)
-            }
-
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).also { tv ->
-                        exoPlayer.setVideoTextureView(tv)
-                    }
-                },
-                update = { tv ->
-                    exoPlayer.setVideoTextureView(tv)
-                },
-                modifier = videoModifier,
-            )
-
-            if (loadingStreams) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-
-            if (streamError != null) {
-                Text(
-                    text = streamError.orEmpty(),
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = controlsVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize(),
+            // iPhone / iOS-style Video Viewport
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
+                    .background(Color.Black)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { controlsVisible = !controlsVisible },
+                            onDoubleTap = { offset ->
+                                val jump = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                val target = (exoPlayer.currentPosition + jump).coerceIn(0L, durationMs.coerceAtLeast(0L))
+                                exoPlayer.seekTo(target)
+                                positionMs = target
+                                seekIndicatorText = if (jump < 0) "⏪ 10s" else "10s ⏩"
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .padding(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else (16f / 9f)
+                val videoModifier = if (containerRatio > videoAspectRatio) {
+                    Modifier.fillMaxHeight().aspectRatio(videoAspectRatio)
+                } else {
+                    Modifier.fillMaxWidth().aspectRatio(videoAspectRatio)
+                }
+
+                AndroidView(
+                    factory = { ctx -> TextureView(ctx).also { exoPlayer.setVideoTextureView(it) } },
+                    update = { tv -> exoPlayer.setVideoTextureView(tv) },
+                    modifier = videoModifier,
+                )
+
+                if (loadingStreams) {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+                }
+
+                if (streamError != null) {
+                    Text(
+                        text = streamError.orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+
+                // Double-tap / SponsorBlock pill badge
+                seekIndicatorText?.let { badge ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-                        }
+                        Text(badge, color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                // iOS Frosted Overlay Controls
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.55f),
+                                        Color.Black.copy(alpha = 0.18f),
+                                        Color.Black.copy(alpha = 0.65f),
+                                    ),
+                                ),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        // Top bar: Minimize, Autoplay, Loop, Settings Gear
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            selectedQuality?.let { q ->
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.18f))
+                                    .clickable(onClick = onClose),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Minimize", tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                // Quality pill
+                                selectedQuality?.let { q ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color.White.copy(alpha = 0.18f))
+                                            .clickable { showPlayerSettings = true }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(q.resolution, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                // Loop button
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.Black.copy(alpha = 0.65f))
-                                        .clickable {
-                                            val list = playbackInfo?.qualities.orEmpty()
-                                            if (list.isNotEmpty()) {
-                                                val idx = list.indexOfFirst { it.height == q.height }
-                                                val next = list[(idx + 1) % list.size]
-                                                selectedQuality = next
-                                                YouTubeAccountStore.setDefaultQualityHeight(next.height)
-                                            }
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(if (loopEnabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f))
+                                        .clickable { loopEnabled = !loopEnabled },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(q.resolution, color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    Icon(
+                                        Icons.Rounded.Repeat,
+                                        contentDescription = "Loop",
+                                        tint = if (loopEnabled) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
+                                // Settings Gear (Quality + Audio Language + Speed)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.18f))
+                                        .clickable { showPlayerSettings = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = "Player Settings", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // Center iPhone-style controls: Prev, -10s, Play/Pause, +10s, Next
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val hasPrev = previousVideos.isNotEmpty()
+                            IconButton(
+                                enabled = hasPrev,
+                                onClick = {
+                                    val prev = previousVideos.firstOrNull()
+                                    if (prev != null) {
+                                        previousVideos = previousVideos.drop(1)
+                                        playVideo(prev, pushHistory = false)
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Previous",
+                                    tint = if (hasPrev) Color.White else Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(28.dp))
                             }
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .size(56.dp)
+                                    .pikaPressScale()
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.26f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                                     .clickable {
-                                        val idx = speeds.indexOf(speed)
-                                        speed = speeds[(idx + 1) % speeds.size]
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text("${speed}x", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp),
+                                )
                             }
-                            IconButton(onClick = { isFullscreen = !isFullscreen }) {
+                            IconButton(
+                                onClick = {
+                                    val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L))
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                            }
+                            val nextVid = playbackInfo?.relatedVideos?.firstOrNull()
+                            IconButton(
+                                enabled = nextVid != null,
+                                onClick = { if (nextVid != null) playVideo(nextVid) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.SkipNext,
+                                    contentDescription = "Next",
+                                    tint = if (nextVid != null) Color.White else Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                        }
+
+                        // Bottom iOS Scrubber + Time + Fullscreen
+                        Column(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
+                            val displayFraction = scrubbingFraction
+                                ?: if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val displayTimeMs = if (scrubbingFraction != null && durationMs > 0) {
+                                (scrubbingFraction!! * durationMs).toLong()
+                            } else {
+                                positionMs
+                            }
+                            Slider(
+                                value = displayFraction,
+                                onValueChange = { frac -> scrubbingFraction = frac },
+                                onValueChangeFinished = {
+                                    val targetFrac = scrubbingFraction ?: return@Slider
+                                    if (durationMs > 0) {
+                                        val targetMs = (targetFrac * durationMs).toLong()
+                                        exoPlayer.seekTo(targetMs)
+                                        positionMs = targetMs
+                                    }
+                                    scrubbingFraction = null
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color(0xFFFF2D55),
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                                ),
+                                modifier = Modifier.height(26.dp),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${formatMs(displayTimeMs)} / ${formatMs(durationMs)}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                     contentDescription = "Fullscreen",
                                     tint = Color.White,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clickable { isFullscreen = !isFullscreen },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isFullscreen) {
+                val info = playbackInfo
+                val channelId = info?.channelId?.takeIf { it.isNotBlank() } ?: currentVideo.channelName
+                val channelUrl = info?.channelUrl?.takeIf { it.isNotBlank() } ?: currentVideo.channelUrl.orEmpty()
+                val channelName = info?.channelName ?: currentVideo.channelName
+                val avatarUrl = info?.channelAvatarUrl ?: currentVideo.channelAvatarUrl
+                val isSubbed = subscriptions.any { it.channelId == channelId }
+                val isLiked = likedVideos.any { it.videoId == currentVideo.videoId }
+                val inWatchLater = watchLater.any { it.videoId == currentVideo.videoId }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        Text(
+                            text = info?.title ?: currentVideo.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.clickable { showDescription = !showDescription },
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val views = info?.viewCount ?: currentVideo.viewCount
+                        val likesText = voteStats?.likes ?: info?.likeCount ?: 0L
+                        val dislikesText = voteStats?.dislikes ?: 0L
+                        Text(
+                            text = buildList {
+                                if (views > 0) add("${formatCompact(views)} views")
+                                if (likesText > 0) add("${formatCompact(likesText)} likes")
+                                if (dislikesText > 0) add("${formatCompact(dislikesText)} dislikes")
+                                selectedAudioTrack?.let { add("Audio: ${it.label}") }
+                                if (sponsorBlockEnabled && sponsorSegments.isNotEmpty()) {
+                                    add("SponsorBlock (${sponsorSegments.size})")
+                                }
+                            }.joinToString(" • "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (showDescription && !info?.description.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = info?.description.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 10,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    // Channel Logo + Name (clickable to open Channel!) + Subscribe
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pikaPressScale()
+                                .lightweightLiquidGlass(RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable(enabled = channelUrl.isNotBlank()) {
+                                    onOpenChannel(channelUrl, channelName)
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = avatarUrl,
+                                    contentDescription = channelName,
+                                    modifier = Modifier.size(42.dp).clip(CircleShape),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = channelName,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = channelName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if ((info?.subscriberCount ?: -1L) > 0) {
+                                        "${formatCompact(info!!.subscriberCount)} subscribers"
+                                    } else {
+                                        "Tap to open channel"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .pikaPressScale()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        if (isSubbed) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primary,
+                                    )
+                                    .clickable {
+                                        YouTubeAccountStore.toggleSubscribe(
+                                            SavedYouTubeChannel(
+                                                channelId = channelId,
+                                                name = channelName,
+                                                url = channelUrl,
+                                                avatarUrl = avatarUrl,
+                                                subscriberCount = info?.subscriberCount ?: -1L,
+                                            ),
+                                        )
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = if (isSubbed) "Subscribed" else "Subscribe",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isSubbed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
                                 )
                             }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(
-                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
-                        ) {
-                            Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(32.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .clickable {
-                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
-                        ) {
-                            Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(32.dp))
+                    // All YouTube Action Buttons: Like, Dislike, Share, Save, Download, Quality & Audio
+                    item {
+                        val likesLabel = voteStats?.likes?.takeIf { it > 0 }?.let { formatCompact(it) } ?: "Like"
+                        val dislikesLabel = voteStats?.dislikes?.takeIf { it > 0 }?.let { formatCompact(it) } ?: "Dislike"
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                ActionChip(
+                                    icon = Icons.Rounded.ThumbUp,
+                                    label = likesLabel,
+                                    active = isLiked,
+                                    onClick = { YouTubeAccountStore.toggleLike(currentVideo) },
+                                )
+                            }
+                            item {
+                                ActionChip(
+                                    icon = Icons.Rounded.ThumbDown,
+                                    label = dislikesLabel,
+                                    active = false,
+                                    onClick = {
+                                        Toast.makeText(context, "Dislike count from ReturnYouTubeDislike", Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
+                            item {
+                                ActionChip(
+                                    icon = Icons.Rounded.Share,
+                                    label = "Share",
+                                    active = false,
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, info?.title ?: currentVideo.title)
+                                            putExtra(Intent.EXTRA_TEXT, "https://youtu.be/${currentVideo.videoId}")
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share YouTube Video"))
+                                    },
+                                )
+                            }
+                            item {
+                                ActionChip(
+                                    icon = if (inWatchLater) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    label = if (inWatchLater) "Saved" else "Save",
+                                    active = inWatchLater,
+                                    onClick = { YouTubeAccountStore.toggleWatchLater(currentVideo) },
+                                )
+                            }
+                            item {
+                                ActionChip(
+                                    icon = Icons.Rounded.Download,
+                                    label = "Download",
+                                    active = false,
+                                    onClick = {
+                                        val downloadable = info?.qualities?.firstOrNull { !it.isVideoOnly }
+                                            ?: selectedQuality
+                                        if (downloadable != null) {
+                                            enqueueVideoDownload(context, info?.title ?: currentVideo.title, downloadable.videoUrl)
+                                        } else {
+                                            Toast.makeText(context, "Video stream still loading…", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                            }
+                            item {
+                                ActionChip(
+                                    icon = Icons.Rounded.Language,
+                                    label = selectedAudioTrack?.label ?: "Audio",
+                                    active = false,
+                                    onClick = { showPlayerSettings = true },
+                                )
+                            }
                         }
                     }
 
-                    Column(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
-                        Slider(
-                            value = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                            onValueChange = { frac ->
-                                if (durationMs > 0) exoPlayer.seekTo((frac * durationMs).toLong())
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                            ),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(formatMs(positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                            Text(formatMs(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    val related = info?.relatedVideos.orEmpty()
+                    if (related.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Up Next",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                        items(related, key = { it.videoId }) { rel ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pikaPressScale()
+                                    .lightweightLiquidGlass(RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { playVideo(rel) }
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AsyncImage(
+                                    model = rel.thumbnailUrl,
+                                    contentDescription = rel.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(128.dp)
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = rel.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = rel.channelName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (!isFullscreen) {
-            val info = playbackInfo
-            val channelId = info?.channelId?.takeIf { it.isNotBlank() } ?: currentVideo.channelName
-            val channelUrl = info?.channelUrl?.takeIf { it.isNotBlank() } ?: currentVideo.channelUrl.orEmpty()
-            val channelName = info?.channelName ?: currentVideo.channelName
-            val avatarUrl = info?.channelAvatarUrl ?: currentVideo.channelAvatarUrl
-            val isSubbed = subscriptions.any { it.channelId == channelId }
-            val isLiked = likedVideos.any { it.videoId == currentVideo.videoId }
-            val inWatchLater = watchLater.any { it.videoId == currentVideo.videoId }
-
-            LazyColumn(
+        // iPhone-style Player Settings Sheet (Quality, Audio Language, Speed, Loop, Autoplay)
+        if (showPlayerSettings) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { showPlayerSettings = false },
+                contentAlignment = Alignment.BottomCenter,
             ) {
-                item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(16.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {}
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
-                        text = info?.title ?: currentVideo.title,
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "Playback Settings",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.clickable { showDescription = !showDescription },
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    val views = info?.viewCount ?: currentVideo.viewCount
-                    val likesText = voteStats?.likes ?: info?.likeCount ?: 0L
-                    val dislikesText = voteStats?.dislikes ?: 0L
-                    Text(
-                        text = buildList {
-                            if (views > 0) add("${formatCompact(views)} views")
-                            if (likesText > 0) add("${formatCompact(likesText)} likes")
-                            if (dislikesText > 0) add("${formatCompact(dislikesText)} dislikes")
-                            if (sponsorBlockEnabled && sponsorSegments.isNotEmpty()) {
-                                add("SponsorBlock (${sponsorSegments.size})")
-                            }
-                        }.joinToString(" • "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (showDescription && !info?.description.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = info?.description.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 8,
-                            overflow = TextOverflow.Ellipsis,
+
+                    val qualities = playbackInfo?.qualities.orEmpty()
+                    if (qualities.isNotEmpty()) {
+                        Text("Video Quality", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PillSegmentedControl(
+                            options = qualities.map { it.resolution },
+                            selectedIndex = qualities.indexOfFirst { it.height == selectedQuality?.height }.coerceAtLeast(0),
+                            onSelect = { idx ->
+                                val picked = qualities[idx]
+                                selectedQuality = picked
+                                YouTubeAccountStore.setDefaultQualityHeight(picked.height)
+                            },
                         )
                     }
-                }
 
-                // Channel Logo + Name (clickable to open Channel!) + Subscribe
-                item {
+                    val audioTracks = playbackInfo?.audioTracks.orEmpty()
+                    if (audioTracks.isNotEmpty()) {
+                        Text("Audio Language", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PillSegmentedControl(
+                            options = audioTracks.map { it.label },
+                            selectedIndex = audioTracks.indexOfFirst { it.trackId == selectedAudioTrack?.trackId }.coerceAtLeast(0),
+                            onSelect = { idx ->
+                                val picked = audioTracks[idx]
+                                selectedAudioTrack = picked
+                                YouTubeAccountStore.setPreferredAudioLanguage(
+                                    if (picked.isOriginal) "default" else (picked.languageCode ?: picked.label),
+                                )
+                            },
+                        )
+                    }
+
+                    Text("Playback Speed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    PillSegmentedControl(
+                        options = speeds.map { "${it}x" },
+                        selectedIndex = speeds.indexOf(speed).coerceAtLeast(2),
+                        onSelect = { idx -> speed = speeds[idx] },
+                    )
+
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pikaPressScale()
-                            .lightweightLiquidGlass(RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable(enabled = channelUrl.isNotBlank()) {
-                                onOpenChannel(channelUrl, channelName)
-                            }
-                            .padding(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (!avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = avatarUrl,
-                                contentDescription = channelName,
-                                modifier = Modifier.size(40.dp).clip(CircleShape),
-                                contentScale = ContentScale.Crop,
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = channelName,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = channelName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if ((info?.subscriberCount ?: -1L) > 0) {
-                                    "${formatCompact(info!!.subscriberCount)} subscribers • Tap to open"
-                                } else {
-                                    "Tap to open channel"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .pikaPressScale()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(
-                                    if (isSubbed) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primary,
-                                )
-                                .clickable {
-                                    YouTubeAccountStore.toggleSubscribe(
-                                        SavedYouTubeChannel(
-                                            channelId = channelId,
-                                            name = channelName,
-                                            url = channelUrl,
-                                            avatarUrl = avatarUrl,
-                                            subscriberCount = info?.subscriberCount ?: -1L,
-                                        ),
-                                    )
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = if (isSubbed) "Subscribed" else "Subscribe",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isSubbed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
+                        Text("Auto-play next video", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                        IosSwitch(checked = autoPlayNext, onCheckedChange = YouTubeAccountStore::setAutoPlayNext)
                     }
-                }
 
-                // Quick actions: Like, Watch Later, Download Video, Quality chips
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            ActionChip(
-                                icon = Icons.Rounded.ThumbUp,
-                                label = if (isLiked) "Liked" else "Like",
-                                active = isLiked,
-                                onClick = { YouTubeAccountStore.toggleLike(currentVideo) },
-                            )
-                        }
-                        item {
-                            ActionChip(
-                                icon = if (inWatchLater) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                label = if (inWatchLater) "Saved" else "Watch Later",
-                                active = inWatchLater,
-                                onClick = { YouTubeAccountStore.toggleWatchLater(currentVideo) },
-                            )
-                        }
-                        item {
-                            ActionChip(
-                                icon = Icons.Rounded.Download,
-                                label = "Download",
-                                active = false,
-                                onClick = {
-                                    val downloadable = info?.qualities?.firstOrNull { !it.isVideoOnly }
-                                        ?: selectedQuality
-                                    if (downloadable != null) {
-                                        enqueueVideoDownload(context, info?.title ?: currentVideo.title, downloadable.videoUrl)
-                                    } else {
-                                        Toast.makeText(context, "Video stream still loading…", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
-                        }
-                        items(info?.qualities.orEmpty()) { q ->
-                            val selected = selectedQuality?.height == q.height
-                            Box(
-                                modifier = Modifier
-                                    .pikaPressScale()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                        else MaterialTheme.colorScheme.surfaceVariant,
-                                    )
-                                    .clickable {
-                                        selectedQuality = q
-                                        YouTubeAccountStore.setDefaultQualityHeight(q.height)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = q.resolution,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val related = info?.relatedVideos.orEmpty()
-                if (related.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Up Next",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                    }
-                    items(related, key = { it.videoId }) { rel ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pikaPressScale()
-                                .lightweightLiquidGlass(RoundedCornerShape(14.dp), MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable {
-                                    positionMs = 0L
-                                    currentVideo = rel
-                                    onSelectVideo(rel)
-                                }
-                                .padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AsyncImage(
-                                model = rel.thumbnailUrl,
-                                contentDescription = rel.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .width(128.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(10.dp)),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = rel.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = rel.channelName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Loop video", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                        IosSwitch(checked = loopEnabled, onCheckedChange = { loopEnabled = it })
                     }
                 }
             }
@@ -707,7 +976,7 @@ private fun ActionChip(
     Row(
         modifier = Modifier
             .pikaPressScale()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
                 else MaterialTheme.colorScheme.surfaceVariant,

@@ -85,6 +85,9 @@ import com.music.pikamusic.ui.components.lightweightLiquidGlass
 import com.music.pikamusic.ui.components.pikaPressScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -366,12 +369,19 @@ private fun YouTubeHomeTab(
     onOpenChannel: (String, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val watchHistory by YouTubeAccountStore.watchHistory.collectAsStateWithLifecycle()
+    val searchHistory by YouTubeAccountStore.searchHistory.collectAsStateWithLifecycle()
+    val subscriptions by YouTubeAccountStore.subscriptions.collectAsStateWithLifecycle()
+
     var selectedCategory by rememberSaveable { mutableIntStateOf(0) }
     var videos by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    val categories = remember(countryCode) {
+    val categories = remember {
         listOf(
-            if (signedIn) "For You" else "Trending ($countryCode)",
+            "All",
+            "For You",
+            "From Searches",
+            "Subscriptions",
             "Trending",
             "Music",
             "Gaming",
@@ -379,14 +389,96 @@ private fun YouTubeHomeTab(
         )
     }
 
+    fun mergeFeeds(vararg lists: List<YouTubeVideoItem>, excludeIds: Set<String> = emptySet()): List<YouTubeVideoItem> {
+        val seen = HashSet<String>(excludeIds)
+        val result = ArrayList<YouTubeVideoItem>()
+        val maxLen = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxLen) {
+            for (list in lists) {
+                val item = list.getOrNull(i) ?: continue
+                if (seen.add(item.videoId)) {
+                    result.add(item)
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun loadPersonalized(prioritizePersonal: Boolean): List<YouTubeVideoItem> = coroutineScope {
+        val recentWatchedIds = watchHistory.take(4).map { it.videoId }.toSet()
+        val searchQueries = searchHistory.take(2).ifEmpty {
+            watchHistory.take(2).mapNotNull { item ->
+                item.title.split(" ").filter { it.length > 3 }.take(3).joinToString(" ").takeIf { it.isNotBlank() }
+            }
+        }
+        val subChannels = subscriptions.take(2)
+        val extraWatchChannel = watchHistory.firstOrNull { hist ->
+            val url = hist.channelUrl
+            !url.isNullOrBlank() && subChannels.none { it.url == url }
+        }
+
+        val homeDeferred = async { YouTubeRepository.loadHomeFeed(countryCode) }
+        val searchDeferreds = searchQueries.map { q ->
+            async { runCatching { YouTubeRepository.searchVideos(q, "videos") }.getOrDefault(emptyList()) }
+        }
+        val subDeferreds = subChannels.map { ch ->
+            async { runCatching { YouTubeRepository.loadChannelVideos(ch.url) }.getOrDefault(emptyList()) }
+        }
+        val signedInSubsDeferred = async {
+            if (signedIn && subChannels.isEmpty()) {
+                runCatching { YouTubeRepository.loadSignedInSubscriptions().videos }.getOrDefault(emptyList())
+            } else emptyList()
+        }
+        val watchChannelDeferred = async {
+            extraWatchChannel?.channelUrl?.let { url ->
+                runCatching { YouTubeRepository.loadChannelVideos(url) }.getOrDefault(emptyList())
+            } ?: emptyList()
+        }
+
+        val homeBase = homeDeferred.await()
+        val searchFeeds = searchDeferreds.awaitAll().flatten()
+        val subFeeds = subDeferreds.awaitAll().flatten() + signedInSubsDeferred.await()
+        val watchFeed = watchChannelDeferred.await()
+
+        val merged = if (prioritizePersonal) {
+            mergeFeeds(searchFeeds, subFeeds, watchFeed, homeBase, excludeIds = recentWatchedIds)
+        } else {
+            mergeFeeds(homeBase, searchFeeds, subFeeds, watchFeed, excludeIds = recentWatchedIds)
+        }
+        merged.ifEmpty { homeBase }
+    }
+
     fun load(idx: Int) {
         scope.launch {
             loading = true
             videos = when (idx) {
-                0 -> YouTubeRepository.loadHomeFeed(countryCode)
-                1 -> YouTubeRepository.loadTrending(countryCode = countryCode)
-                2 -> YouTubeRepository.searchVideos("official music video $countryName", "videos")
-                3 -> YouTubeRepository.searchVideos("gaming $countryName", "videos")
+                0 -> loadPersonalized(prioritizePersonal = false)
+                1 -> loadPersonalized(prioritizePersonal = true)
+                2 -> {
+                    val queries = searchHistory.take(3)
+                    if (queries.isEmpty()) {
+                        YouTubeRepository.loadHomeFeed(countryCode)
+                    } else {
+                        coroutineScope {
+                            val lists = queries.map { q ->
+                                async { runCatching { YouTubeRepository.searchVideos(q, "videos") }.getOrDefault(emptyList()) }
+                            }.awaitAll()
+                            mergeFeeds(*lists.toTypedArray())
+                        }
+                    }
+                }
+                3 -> coroutineScope {
+                    val localLists = subscriptions.take(4).map { ch ->
+                        async { runCatching { YouTubeRepository.loadChannelVideos(ch.url) }.getOrDefault(emptyList()) }
+                    }.awaitAll()
+                    val remote = if (signedIn) {
+                        runCatching { YouTubeRepository.loadSignedInSubscriptions().videos }.getOrDefault(emptyList())
+                    } else emptyList()
+                    mergeFeeds(*localLists.toTypedArray(), remote)
+                }
+                4 -> YouTubeRepository.loadTrending(countryCode = countryCode)
+                5 -> YouTubeRepository.searchVideos("official music video $countryName", "videos")
+                6 -> YouTubeRepository.searchVideos("gaming $countryName", "videos")
                 else -> YouTubeRepository.searchVideos("podcast $countryName", "videos")
             }
             loading = false
@@ -395,26 +487,57 @@ private fun YouTubeHomeTab(
 
     LaunchedEffect(countryCode, signedIn) { load(selectedCategory) }
 
+    val hasPersonalSignals = searchHistory.isNotEmpty() || watchHistory.isNotEmpty() || subscriptions.isNotEmpty()
+    val subtitleText = when (selectedCategory) {
+        1 -> if (hasPersonalSignals) "Tailored from your watches, searches & subs • $countryName" else "For You in $countryName ($countryCode)"
+        2 -> if (searchHistory.isNotEmpty()) "Based on searches: ${searchHistory.take(3).joinToString(", ")}" else "Search videos to personalize this feed"
+        3 -> if (subscriptions.isNotEmpty() || signedIn) "Latest from your subscribed channels" else "Subscribe to channels to see uploads here"
+        else -> if (hasPersonalSignals) "Personalized for you • $countryName ($countryCode)" else "Suggested in $countryName ($countryCode)"
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            PillSegmentedControl(
-                options = categories,
-                selectedIndex = selectedCategory,
-                onSelect = { idx ->
-                    selectedCategory = idx
-                    load(idx)
-                },
-            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
+            ) {
+                items(categories.indices.toList()) { idx ->
+                    val selected = idx == selectedCategory
+                    Box(
+                        modifier = Modifier
+                            .pikaPressScale()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            )
+                            .clickable {
+                                selectedCategory = idx
+                                load(idx)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = categories[idx],
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
         }
         item {
             Text(
-                text = "Suggested in $countryName ($countryCode)",
+                text = subtitleText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -689,6 +812,7 @@ private fun YouTubeLibraryTab(
     val pauseHistory by YouTubeAccountStore.pauseHistory.collectAsStateWithLifecycle()
     val autoPlayNext by YouTubeAccountStore.autoPlayNext.collectAsStateWithLifecycle()
     val defaultQuality by YouTubeAccountStore.defaultQualityHeight.collectAsStateWithLifecycle()
+    val preferredAudioLang by YouTubeAccountStore.preferredAudioLanguage.collectAsStateWithLifecycle()
     val sponsorBlockEnabled by AppSettings.sponsorBlockEnabled.collectAsStateWithLifecycle()
 
     var remoteHistory by remember { mutableStateOf<List<YouTubeVideoItem>>(emptyList()) }
@@ -817,6 +941,13 @@ private fun YouTubeLibraryTab(
             else -> {
                 item {
                     val qualities = listOf(1080, 720, 480, 360)
+                    val audioLangs = listOf(
+                        "Default" to "default",
+                        "English" to "en",
+                        "Hindi" to "hi",
+                        "Spanish" to "es",
+                        "Japanese" to "ja",
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -829,6 +960,12 @@ private fun YouTubeLibraryTab(
                             options = qualities.map { "${it}p" },
                             selectedIndex = qualities.indexOf(defaultQuality).coerceAtLeast(1),
                             onSelect = { YouTubeAccountStore.setDefaultQualityHeight(qualities[it]) },
+                        )
+                        Text("Preferred Audio Language", style = MaterialTheme.typography.titleSmall)
+                        PillSegmentedControl(
+                            options = audioLangs.map { it.first },
+                            selectedIndex = audioLangs.indexOfFirst { it.second == preferredAudioLang }.coerceAtLeast(0),
+                            onSelect = { YouTubeAccountStore.setPreferredAudioLanguage(audioLangs[it].second) },
                         )
                         YouTubeOptionRow("Auto-play next video", autoPlayNext, YouTubeAccountStore::setAutoPlayNext)
                         YouTubeOptionRow("SponsorBlock auto-skip", sponsorBlockEnabled, AppSettings::setSponsorBlockEnabled)
@@ -867,6 +1004,7 @@ private fun YouTubeSearchTab(
         if (term.isBlank()) return
         query = term
         showSuggestions = false
+        YouTubeAccountStore.recordSearch(term)
         scope.launch {
             loading = true
             results = YouTubeRepository.searchVideos(term, "videos")
