@@ -71,8 +71,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG_NAME" \
-            "dist/PikaMusic-${TAG_NAME}.apk" \
-            dist/SHA256SUMS.txt \
-            --title "PikaMusic ${TAG_NAME}" \
-            --generate-notes
+          # A release published from the GitHub web page already exists by the
+          # time its tag build gets here, so attach the files to it instead.
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              "dist/PikaMusic-${TAG_NAME}.apk" \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "dist/PikaMusic-${TAG_NAME}.apk" \
+              dist/SHA256SUMS.txt \
+              --title "PikaMusic ${TAG_NAME}" \
+              --generate-notes
+          fi
