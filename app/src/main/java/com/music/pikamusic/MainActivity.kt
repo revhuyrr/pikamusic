@@ -1167,7 +1167,7 @@ private fun BitChordApp(
         val pos = player.position.positionMs
         val hit = sponsorSegments.firstOrNull { pos in it.startMs..(it.endMs - 500L) }
         if (hit != null) {
-            player.seekTo(hit.endMs)
+            controller?.seekTo(hit.endMs)
         }
     }
     val queueUndo by QueueScreenUndo.notice.collectAsStateWithLifecycle()
