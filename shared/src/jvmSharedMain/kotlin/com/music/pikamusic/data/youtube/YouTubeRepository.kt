@@ -5,6 +5,10 @@ import com.music.pikamusic.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 data class YouTubeVideoItem(
@@ -15,6 +19,7 @@ data class YouTubeVideoItem(
     val durationSeconds: Long,
     val viewCount: Long,
     val uploadedText: String?,
+    val channelUrl: String? = null,
 ) {
     fun toSong(): Song = Song(
         videoId = videoId,
@@ -39,9 +44,40 @@ data class YouTubeVideoItem(
     }
 }
 
+data class YouTubeChannelItem(
+    val channelId: String,
+    val name: String,
+    val url: String,
+    val avatarUrl: String?,
+    val subscriberCount: Long = -1L,
+)
+
+data class YouTubeVideoQuality(
+    val resolution: String,
+    val height: Int,
+    val videoUrl: String,
+    val audioUrl: String?,
+    val isVideoOnly: Boolean,
+)
+
+data class YouTubePlaybackInfo(
+    val videoId: String,
+    val title: String,
+    val channelName: String,
+    val channelId: String,
+    val channelUrl: String,
+    val channelAvatarUrl: String?,
+    val subscriberCount: Long,
+    val viewCount: Long,
+    val likeCount: Long,
+    val description: String,
+    val qualities: List<YouTubeVideoQuality>,
+    val relatedVideos: List<YouTubeVideoItem>,
+)
+
 /**
- * YouTube browse & search powered by NewPipeExtractor (from NewPipe 0.29.3),
- * adapted for PikaMusic's YouTube mode.
+ * YouTube browse, search, channels, and full video+audio stream extraction
+ * powered by NewPipeExtractor (from NewPipe 0.29.3).
  */
 object YouTubeRepository {
 
@@ -59,7 +95,6 @@ object YouTubeRepository {
                 .filterIsInstance<StreamInfoItem>()
                 .mapNotNull(::toVideoItem)
         }.getOrElse {
-            // Fallback to a music/trending search if regional kiosk is unavailable
             searchVideos("trending music")
         }
     }
@@ -82,6 +117,117 @@ object YouTubeRepository {
         }.getOrDefault(emptyList())
     }
 
+    suspend fun searchChannels(query: String): List<YouTubeChannelItem> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        StreamResolver.ensureNewPipeInitialized()
+        runCatching {
+            val yt = ServiceList.YouTube
+            val extractor = yt.getSearchExtractor(trimmed, listOf("channels"), "")
+            extractor.fetchPage()
+            extractor.initialPage.items
+                .filterIsInstance<ChannelInfoItem>()
+                .mapNotNull { ch ->
+                    val url = ch.url ?: return@mapNotNull null
+                    val id = url.substringAfterLast("/").ifBlank { url }
+                    YouTubeChannelItem(
+                        channelId = id,
+                        name = ch.name.orEmpty().ifBlank { "Channel" },
+                        url = url,
+                        avatarUrl = ch.thumbnails.lastOrNull()?.url,
+                        subscriberCount = ch.subscriberCount,
+                    )
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun loadChannelVideos(channelUrl: String): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+        if (channelUrl.isBlank()) return@withContext emptyList()
+        StreamResolver.ensureNewPipeInitialized()
+        runCatching {
+            val yt = ServiceList.YouTube
+            val info = ChannelInfo.getInfo(yt, channelUrl)
+            val tabLink = info.tabs.firstOrNull() ?: return@runCatching emptyList()
+            val tabExtractor: ChannelTabExtractor = yt.getChannelTabExtractor(tabLink)
+            tabExtractor.fetchPage()
+            tabExtractor.initialPage.items
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull(::toVideoItem)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getVideoPlaybackInfo(videoId: String): YouTubePlaybackInfo? = withContext(Dispatchers.IO) {
+        if (videoId.isBlank()) return@withContext null
+        StreamResolver.ensureNewPipeInitialized()
+        runCatching {
+            val url = "https://www.youtube.com/watch?v=$videoId"
+            val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+
+            val bestAudio = info.audioStreams
+                .filter { !it.content.isNullOrBlank() }
+                .maxByOrNull { it.averageBitrate }
+                ?.content
+
+            val dashQualities = if (bestAudio != null) {
+                info.videoOnlyStreams
+                    .filter { !it.content.isNullOrBlank() && it.height in 240..1080 }
+                    .groupBy { it.height }
+                    .mapNotNull { (height, streams) ->
+                        val picked = streams.maxByOrNull { it.bitrate } ?: return@mapNotNull null
+                        YouTubeVideoQuality(
+                            resolution = "${height}p",
+                            height = height,
+                            videoUrl = picked.content,
+                            audioUrl = bestAudio,
+                            isVideoOnly = true,
+                        )
+                    }
+            } else {
+                emptyList()
+            }
+
+            val muxedQualities = info.videoStreams
+                .filter { !it.content.isNullOrBlank() && it.height >= 240 }
+                .groupBy { it.height }
+                .mapNotNull { (height, streams) ->
+                    val picked = streams.firstOrNull() ?: return@mapNotNull null
+                    YouTubeVideoQuality(
+                        resolution = "${height}p",
+                        height = height,
+                        videoUrl = picked.content,
+                        audioUrl = null,
+                        isVideoOnly = false,
+                    )
+                }
+
+            val mergedByHeight = LinkedHashMap<Int, YouTubeVideoQuality>()
+            (dashQualities + muxedQualities)
+                .sortedByDescending { it.height }
+                .forEach { q ->
+                    mergedByHeight.putIfAbsent(q.height, q)
+                }
+
+            val related = info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull(::toVideoItem)
+
+            YouTubePlaybackInfo(
+                videoId = videoId,
+                title = info.name.orEmpty().ifBlank { "YouTube Video" },
+                channelName = info.uploaderName.orEmpty().ifBlank { "YouTube" },
+                channelId = info.uploaderUrl.orEmpty().substringAfterLast("/"),
+                channelUrl = info.uploaderUrl.orEmpty(),
+                channelAvatarUrl = info.uploaderAvatars.lastOrNull()?.url,
+                subscriberCount = info.uploaderSubscriberCount,
+                viewCount = info.viewCount,
+                likeCount = info.likeCount,
+                description = info.description?.content.orEmpty(),
+                qualities = mergedByHeight.values.toList(),
+                relatedVideos = related,
+            )
+        }.getOrNull()
+    }
+
     private fun toVideoItem(item: StreamInfoItem): YouTubeVideoItem? {
         val videoId = extractVideoId(item.url) ?: return null
         val thumb = item.thumbnails.lastOrNull()?.url
@@ -94,6 +240,7 @@ object YouTubeRepository {
             durationSeconds = item.duration,
             viewCount = item.viewCount,
             uploadedText = item.textualUploadDate,
+            channelUrl = item.uploaderUrl,
         )
     }
 

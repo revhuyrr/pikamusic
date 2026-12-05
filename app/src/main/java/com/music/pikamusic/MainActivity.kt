@@ -178,8 +178,9 @@ import com.music.pikamusic.ui.navigation.AppDestination
 import com.music.pikamusic.ui.navigation.AppRoute
 import com.music.pikamusic.data.api.SponsorBlockClient
 import com.music.pikamusic.data.api.SponsorSegment
+import com.music.pikamusic.data.youtube.YouTubeAccountStore
 import com.music.pikamusic.ui.screens.EqualizerPresetPage
-import com.music.pikamusic.ui.screens.YouTubeScreen
+import com.music.pikamusic.ui.screens.YouTubeSpace
 import com.music.pikamusic.ui.screens.SettingsChoicePage
 import com.music.pikamusic.ui.components.SpotifyImportAlert
 import com.music.pikamusic.ui.screens.WearOsScreen
@@ -729,6 +730,7 @@ private fun BitChordApp(
     var showAppLanguage by remember { mutableStateOf(false) }
     var showTranslationLanguage by remember { mutableStateOf(false) }
     var showAccountSelector by remember { mutableStateOf(false) }
+    var isYouTubeSpace by rememberSaveable { mutableStateOf(false) }
     var showListenBrainzLogin by remember { mutableStateOf(false) }
     var showLastfmLogin by remember { mutableStateOf(false) }
     var showWebDavEditor by remember { mutableStateOf(false) }
@@ -994,6 +996,9 @@ private fun BitChordApp(
     val googleAccounts by viewModel.googleAccounts.collectAsStateWithLifecycle()
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
     val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
+    LaunchedEffect(activeAccountId) {
+        YouTubeAccountStore.init(context, activeAccountId)
+    }
     val historyState by viewModel.history.collectAsStateWithLifecycle()
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val lyricsSource by viewModel.lyricsSource.collectAsStateWithLifecycle()
@@ -3043,6 +3048,20 @@ private fun BitChordApp(
         // Everything a page's menu floats over, and so what [pageBackdrop]
         // takes its still of; the menus themselves are drawn outside it. On the
         // window's background, which the pages don't paint: see `paintBackdrop`.
+        if (isYouTubeSpace) {
+            YouTubeSpace(
+                account = account,
+                signedIn = signedIn,
+                onOpenAccountSelector = {
+                    if (signedIn) viewModel.loadChannels()
+                    showAccountSelector = true
+                },
+                onSignInYouTube = {
+                    webSession = WebSessionMode.SIGN_IN
+                },
+                onExitToPikaMusic = { isYouTubeSpace = false },
+            )
+        } else {
         Row(
             Modifier
                 .fillMaxSize()
@@ -3274,13 +3293,6 @@ private fun BitChordApp(
                             DownloadManagerPage(
                                 onCleared = { navigator.pop() },
                                 contentPadding = listPadding,
-                            )
-                        } else if (pageRoute == AppRoute.YouTube) {
-                            YouTubeScreen(
-                                contentPadding = listPadding,
-                                onPlayVideo = { song ->
-                                    playRadio(song, QueueSource("YouTube", PlaybackSourceType.SEARCH))
-                                },
                             )
                         } else if (pageRoute == AppRoute.WearOs) {
                             WearOsScreen(contentPadding = listPadding)
@@ -4046,7 +4058,6 @@ private fun BitChordApp(
                     title = when (route) {
                         AppRoute.Spotify -> stringResource(R.string.spotify)
                         AppRoute.Downloads -> stringResource(R.string.downloads)
-                        AppRoute.YouTube -> "YouTube"
                         AppRoute.Discord -> "Discord"
                         AppRoute.History -> stringResource(R.string.history)
                         is AppRoute.LibraryShowAll -> route.shelf.title
@@ -4529,6 +4540,7 @@ private fun BitChordApp(
                 }
             }
 
+        }
         }
 
         val playerRaised = showNowPlaying && playerSong != null
@@ -5922,14 +5934,10 @@ private fun BitChordApp(
                 activeAccountId = activeAccountId,
                 activeProfileId = activeProfileId,
                 hazeState = hazeState,
-                isYouTubeMode = route == AppRoute.YouTube,
+                isYouTubeMode = isYouTubeSpace,
                 onToggleYouTubeMode = {
                     showAccountSelector = false
-                    if (route == AppRoute.YouTube) {
-                        navigator.pop()
-                    } else {
-                        navigator.push(AppRoute.YouTube)
-                    }
+                    isYouTubeSpace = !isYouTubeSpace
                 },
                 onSelect = { selected, profile -> viewModel.selectProfile(selected.accountId, profile.profileId) },
                 onAddAccount = {
