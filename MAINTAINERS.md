@@ -14,4 +14,5 @@ Maintainers oversee project direction, repository maintenance, review and mergin
 
 <!-- BEGIN CONTRIBUTORS -->
 - [@revhuyrr](https://github.com/revhuyrr)
+- [@claude](https://github.com/claude)
 <!-- END CONTRIBUTORS -->
